@@ -15,9 +15,8 @@ A powerful Dart CLI tool that automates the creation and maintenance of environm
 - 🔄 **Multi-Environment Support**: Handle development, staging, production, and custom environments
 - 📂 **Git Integration**: Automatic `.gitignore` updates with appropriate environment file rules
 - 🧪 **Testing Support**: Generates test files for environment variable validation
-- 🎨 **Asset Encryption**: Encrypt and embed images, videos, and SVGs directly in Dart code
-- 🔒 **Obfuscated Assets**: XOR/AES encryption with automatic key generation
-- 📦 **Zero Runtime Dependencies**: Assets are embedded as constants, no pubspec.yaml changes needed
+- 🎨 **Embedded Assets**: Embed images, videos, and SVGs in Dart code instead of the app bundle
+- 🔒 **Obfuscated Assets**: XOR or AES with a generated key (the key ships with the app: this hides the files, it does not make them secret)
 
 ## Installation
 
@@ -35,7 +34,7 @@ Add to your `pubspec.yaml`:
 
 ```yaml
 dev_dependencies:
-  env_builder_cli: ^2.0.0
+  env_builder_cli: ^2.1.0
 ```
 
 > **Note:** versions `1.2.0` → `1.3.1` cannot be installed this way — they required
@@ -185,34 +184,50 @@ env_builder aab --target=lib/main_production.dart
 
 #### Assets Command
 
-Encrypt and embed assets directly in your Dart code:
+Embed the files under `assets/` in Dart code, obfuscated, instead of shipping
+them as plain files in the app bundle:
 
 ```bash
-# Generate encrypted assets with XOR encryption (default)
+# XOR obfuscation (default, fast)
 env_builder assets
 
-# Use AES encryption instead
+# AES instead
 env_builder assets --encrypt=aes
 
-# Disable image compression and SVG minification
+# Embed the files exactly as they are
 env_builder assets --no-compress
 
 # Show detailed output during generation
 env_builder assets --verbose
 ```
 
-**Features:**
-- **Automatic Asset Discovery**: Scans `assets/` directory for images, videos, and SVGs
-- **Encryption Options**: XOR (fast, lightweight) or AES (secure, slower)
-- **Compression**: Automatic image compression and SVG minification
-- **Type Safety**: Generated code with proper typing for each asset type
-- **Widget Helpers**: Pre-built widgets for images, SVGs, and video controllers
-- **Flutter_gen Compatible**: Similar API to flutter_gen for easy migration
+This writes the `packages/app_assets` package, adds it to your pubspec and
+runs `flutter pub get`:
+- `lib/assets.g.dart`: the obfuscated data, one value per file, decrypted
+  the first time it is used and kept afterwards;
+- `lib/assets.gen.dart`: the typed API (`Assets.<folder>.<file>`);
+- `pubspec.yaml`: only the packages your assets need (`flutter_svg` for SVGs,
+  `video_player` and `path_provider` for videos, `encrypt` for AES).
+
+Your original files are not copied anywhere. Older versions copied them,
+in the clear, to `packages/app_assets/assets/`; the command warns when that
+folder is still there, and it can be deleted.
+
+**Compression** (on by default) is lossless: a PNG is re-encoded and kept
+only when that makes it smaller (animated PNGs are left alone), and SVGs lose
+their comments and the whitespace between tags (not inside `<text>`). JPEG,
+GIF and WebP files are embedded as they are, since re-encoding would lower
+their quality.
+
+**Security**: the key is in the generated code, next to the data. Anyone with
+the app binary can recover the assets; the command only keeps them from being
+copied straight out of the app bundle. Large files make the build slower and
+stay in memory once read; the command warns above 5 MB.
 
 **Supported Asset Types:**
 - **Images**: PNG, JPG, JPEG, GIF, WebP
 - **Videos**: MP4, WebM, MOV, AVI, MKV
-- **SVGs**: SVG files with automatic minification
+- **SVGs**: SVG files (UTF-8, UTF-16 or Latin-1)
 
 #### Version Command
 
@@ -298,50 +313,49 @@ class ApiService {
 
 ### Asset Integration
 
-After running `env_builder assets`, use the encrypted assets in your Flutter app:
+After running `env_builder assets`:
 
 ```dart
-import 'package:my_app/src/generated/assets.gen.dart';
+import 'package:app_assets/app_assets.dart';
+import 'package:video_player/video_player.dart';
 
-// Access encrypted assets
 class MyWidget extends StatelessWidget {
+  const MyWidget({super.key});
+
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        // Use encrypted image
-        Assets.images.logo.image(),
+        // assets/images/logo.png
+        Assets.images.logo.image(width: 120),
 
-        // Use encrypted SVG
-        Assets.svgs.icon.svg(),
+        // assets/images/icon.svg
+        Assets.images.icon.svg(width: 24),
 
-        // Use encrypted video
-        VideoPlayer(Assets.videos.introController()),
-
-        Assets.videos.intro.videoPlayer(),
+        // An SVG as an ImageProvider
+        Container(
+          decoration: BoxDecoration(
+            image: DecorationImage(image: Assets.images.icon.provider),
+          ),
+        ),
       ],
     );
   }
 }
+
+// assets/videos/intro.mp4: an initialized controller, to dispose of when done
+final controller = await Assets.videos.intro.controller();
+final player = VideoPlayer(controller);
 ```
 
-**Generated Asset APIs:**
+Each folder directly under `assets/` is a group (`Assets.images`,
+`Assets.videos`); files directly in `assets/` are in `Assets.misc`. A file is
+named after its file name (`home_screen.png` → `homeScreen`); when two files
+of a group would share a name, the sub-folder and then the extension are added
+(`logo.png` and `logo.svg` → `logoPng` and `logoSvg`).
 
-```dart
-// assets.g.dart - Raw encrypted data access
-final logoBytes = Assets.logo; // Uint8List
-final iconSvg = Assets.icon; // String
-
-// assets.widgets.g.dart - Pre-built widgets
-final logoImage = Assets.logo.image(); // Image widget
-final iconSvg = Assets.icon.svg(); // SvgPicture widget
-final videoController = Assets.videos.introController(); // VideoPlayerController
-
-// assets.gen.dart - Flutter_gen compatible API
-final logoImage = Assets.images.logo; // AssetImage
-final iconSvg = Assets.svgs.icon(); // SvgPicture Function
-final videoController = Assets.videos.intro(); // VideoPlayerController Function
-```
+Every asset also exposes `bytes` (images, videos) or `svgString` (SVGs) and
+its original `path`.
 
 ### Security Best Practices
 

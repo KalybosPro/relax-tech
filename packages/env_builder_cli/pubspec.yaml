@@ -1,6 +1,6 @@
 name: env_builder_cli
 description: A Flutter CLI tool to automate the creation and maintenance of the env Flutter package from multiple .env files.
-version: 2.0.0
+version: 2.1.0
 repository: https://github.com/KalybosPro/relax-tech/tree/main/packages/env_builder_cli
 homepage: https://github.com/KalybosPro/relax-tech/tree/main/packages/env_builder_cli
 issue_tracker: https://github.com/KalybosPro/relax-tech/issues

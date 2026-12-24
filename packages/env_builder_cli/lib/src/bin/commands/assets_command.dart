@@ -1,35 +1,45 @@
 import 'package:args/command_runner.dart';
+import 'package:path/path.dart' as p;
 
+import '../../core/cli_colors.dart';
 import '../../core/core.dart';
 
 // ignore_for_file: avoid_print
 
 /// Command for generating encrypted assets
+///
+/// Reads the images, SVGs and videos under `assets/` and writes the
+/// `packages/app_assets` package: `assets.g.dart` holds the obfuscated
+/// data, `assets.gen.dart` the typed API. The root pubspec gets the package
+/// as a path dependency. The original files are not copied anywhere.
 class AssetsCommand extends Command<int> {
   AssetsCommand() {
-    argParser.addOption(
-      'encrypt',
-      abbr: 'e',
-      help: 'Encryption method: xor or aes',
-      allowed: ['xor', 'aes'],
-      defaultsTo: 'xor',
-    );
-    argParser.addFlag(
-      'compress',
-      help: 'Compress images and minify SVGs',
-      defaultsTo: true,
-    );
-    argParser.addFlag(
-      'no-compress',
-      help: 'Disable compression',
-      negatable: false,
-    );
-    argParser.addFlag(
-      'verbose',
-      abbr: 'v',
-      help: 'Show detailed output during asset generation',
-    );
+    argParser
+      ..addOption(
+        'encrypt',
+        abbr: 'e',
+        help:
+            'Obfuscation method: xor (fast) or aes. Either way the key is in '
+            'the app, so the assets are hidden from the bundle, not secret.',
+        allowed: ['xor', 'aes'],
+        defaultsTo: 'xor',
+      )
+      ..addFlag(
+        'compress',
+        help:
+            'Re-encode PNGs losslessly when that makes them smaller, and '
+            'minify SVGs (--no-compress embeds the files as they are)',
+        defaultsTo: true,
+      )
+      ..addFlag(
+        'verbose',
+        abbr: 'v',
+        help: 'Show detailed output during asset generation',
+      );
   }
+
+  static const String _packagePath = 'packages/app_assets';
+
   @override
   String get description => 'Generate encrypted assets from assets/ directory';
 
@@ -38,324 +48,175 @@ class AssetsCommand extends Command<int> {
 
   @override
   Future<int> run() async {
-    try {
-      final encryptMethod = argResults!['encrypt'] as String;
-      final compress =
-          argResults!['compress'] as bool &&
-          !argResults!.wasParsed('no-compress');
-      final verbose = argResults!['verbose'] as bool;
+    final encryptMethod = argResults!['encrypt'] as String;
+    final compress = argResults!['compress'] as bool;
+    final verbose = argResults!['verbose'] as bool;
+    CliLogger.setVerbose(verbose);
 
-      if (verbose) {
-        print('🔐 Starting asset encryption and generation...');
-        print('Encryption method: $encryptMethod');
-        print('Compression enabled: $compress');
-      }
+    CliLogger.debug('Encryption method: $encryptMethod');
+    CliLogger.debug('Compression enabled: $compress');
 
-      // Check if we're in a Flutter project
-      if (!await _isFlutterProject()) {
-        print('❌ Error: Not in a Flutter project directory');
-        print(
-          'Please run this command from the root of a Flutter project that contains an assets/ directory.',
-        );
-        return 1;
-      }
-
-      // Check if assets directory exists
-      const assetsDir = 'assets';
-      if (!await Directory(assetsDir).exists()) {
-        print('❌ Error: assets/ directory not found');
-        print(
-          'Please create an assets/ directory with your image, video, and SVG files.',
-        );
-        return 1;
-      }
-
-      // Run build_runner with asset generation
-      final success = await _runAssetGeneration(
-        encryptMethod,
-        compress,
-        verbose,
+    if (!_isFlutterProject()) {
+      CliLogger.error('Not in a Flutter project directory');
+      print(
+        'Please run this command from the root of a Flutter project that '
+        'contains an assets/ directory.',
       );
-
-      if (success) {
-        print('✅ Asset generation completed successfully!');
-        print('');
-        print('Generated package: packages/app_assets');
-        print('Files generated:');
-        print(
-          '  - packages/app_assets/lib/assets.g.dart (encrypted asset data)',
-        );
-        print(
-          '  - packages/app_assets/lib/assets.gen.dart (flutter_gen style API)',
-        );
-        print('');
-        print('Usage in your app:');
-        print('  import \'package:app_assets/assets.gen.dart\';');
-        print('  ');
-        return 0;
-      } else {
-        print('❌ Asset generation failed');
-        return 1;
-      }
-    } catch (e) {
-      print('❌ Error: $e');
       return 1;
     }
-  }
 
-  Future<bool> _isFlutterProject() async {
-    final pubspecFile = File('pubspec.yaml');
-    if (!await pubspecFile.exists()) {
-      return false;
+    final assetsDir = p.join(Directory.current.path, 'assets');
+    if (!Directory(assetsDir).existsSync()) {
+      CliLogger.error('assets/ directory not found');
+      print(
+        'Please create an assets/ directory with your image, video, and SVG '
+        'files.',
+      );
+      return 1;
     }
 
-    final content = await pubspecFile.readAsString();
-    return content.contains('flutter:');
-  }
+    final assets = AssetReader.scanAssetsDirectory(assetsDir);
+    if (assets.isEmpty) {
+      CliLogger.error(
+        'No image, SVG or video file found under assets/ '
+        '(png, jpg, jpeg, gif, webp, svg, mp4, webm, mov, avi, mkv).',
+      );
+      return 1;
+    }
 
-  Future<bool> _runAssetGeneration(
-    String encryptMethod,
-    bool compress,
-    bool verbose,
-  ) async {
+    final method = encryptMethod == 'aes'
+        ? EncryptionMethod.aes
+        : EncryptionMethod.xor;
+
     try {
-      // Create app_assets package
-      await _createAppAssetsPackage(verbose);
-
-      // Change to app_assets package directory
-      const appAssetsPath = 'packages/app_assets';
-      if (!await Directory(appAssetsPath).exists()) {
-        print('❌ Error: Failed to create app_assets package');
-        return false;
-      }
-
-      // Generate asset files directly
-      final generationResult = await _generateAssetFiles(
-        encryptMethod,
-        compress,
-        verbose,
+      _writePackage(
+        AssetsGenGenerator.dependencies(
+          hasSvg: assets.any((asset) => asset.type == AssetType.svg),
+          hasVideo: assets.any((asset) => asset.type == AssetType.video),
+          encryptionMethod: method,
+        ),
       );
 
-      if (generationResult) {
-        // Update main pubspec.yaml to depend on app_assets
-        await _addAppAssetsDependency(verbose);
+      final assetsG = await AssetsGenerator(
+        compress: compress,
+        svgMinify: compress,
+        encryptionMethod: method,
+        chunkSize: 1024,
+      ).generate();
+      File(
+        p.join(_packagePath, 'lib', 'assets.g.dart'),
+      ).writeAsStringSync(assetsG);
+      CliLogger.debug('Generated assets.g.dart');
 
-        if (verbose) {
-          print('✅ Asset generation completed successfully');
-          print('');
-          print('Generated package: packages/app_assets');
-          print('Files generated:');
-          print(
-            '  - packages/app_assets/lib/assets.g.dart (encrypted asset data)',
-          );
-          print(
-            '  - packages/app_assets/lib/assets.gen.dart (flutter_gen style API)',
-          );
-          print('');
-          print('Usage in your app:');
-          print('  import \'package:app_assets/assets.gen.dart\';');
-          print('  ');
-        }
-        return true;
-      } else {
-        print('❌ Asset generation failed');
-        return false;
-      }
-    } catch (e) {
-      print('Error running asset generation: $e');
-      return false;
+      final assetsGen = await AssetsGenGenerator().generate();
+      File(
+        p.join(_packagePath, 'lib', 'assets.gen.dart'),
+      ).writeAsStringSync(assetsGen);
+      CliLogger.debug('Generated assets.gen.dart');
+
+      _addAppAssetsDependency();
+    } on FileSystemException catch (e) {
+      CliLogger.error('File system error: ${e.message} (${e.path})');
+      return 1;
     }
+
+    // In the root project, and in the package too, so that an editor
+    // opened on it sees the dependencies of this generation.
+    for (final directory in [null, _packagePath]) {
+      CliLogger.progress(
+        'Running flutter pub get${directory == null ? '' : ' in $directory'}...',
+      );
+      final pubGet = await ProcessRunner.runFlutterCommand([
+        'pub',
+        'get',
+      ], path: directory);
+      if (pubGet.exitCode != 0) {
+        stderr.write(pubGet.stderr);
+        CliLogger.error('flutter pub get failed; run it again once fixed.');
+        return 1;
+      }
+    }
+
+    CliLogger.success(
+      'Generated $_packagePath with ${assets.length} asset(s).',
+    );
+    print('');
+    print('Usage in your app:');
+    print("  import 'package:app_assets/app_assets.dart';");
+    print('  Assets.<folder>.<file>.image() / .svg() / .controller()');
+    return 0;
   }
 
-  Future<void> _createAppAssetsPackage(bool verbose) async {
-    final packagesDir = Directory('packages');
-    if (!await packagesDir.exists()) {
-      await packagesDir.create();
+  bool _isFlutterProject() {
+    final pubspecFile = File('pubspec.yaml');
+    if (!pubspecFile.existsSync()) {
+      return false;
     }
+    final yaml = loadYaml(pubspecFile.readAsStringSync());
+    final dependencies = yaml is YamlMap ? yaml['dependencies'] : null;
+    return dependencies is YamlMap && dependencies.containsKey('flutter');
+  }
 
-    final appAssetsDir = Directory('packages/app_assets');
-    if (await appAssetsDir.exists()) {
-      if (verbose) {
-        print('📁 app_assets package already exists, updating...');
-      }
-    } else {
-      await appAssetsDir.create();
-      if (verbose) {
-        print('📁 Created app_assets package directory');
-      }
-    }
+  /// Writes the package's pubspec and library file.
+  void _writePackage(Map<String, String> dependencies) {
+    Directory(p.join(_packagePath, 'lib')).createSync(recursive: true);
 
-    // Create pubspec.yaml for app_assets package
-    const pubspecContent = '''
+    final pubspec = StringBuffer('''
 name: app_assets
-description: Encrypted assets package generated by env_builder
+description: Obfuscated assets package generated by env_builder_cli
 version: 1.0.0
 publish_to: none
 
 environment:
   sdk: ^3.0.0
+  flutter: ">=3.10.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  flutter_svg: ^2.3.0
-  encrypt: ^5.0.3
-  image: ^4.9.1
-  vector_graphics: ^1.2.3
-  flutter_svg_provider: ^1.0.7
-
-dev_dependencies:
-
-flutter:
-''';
-
-    final pubspecFile = File('packages/app_assets/pubspec.yaml');
-    await pubspecFile.writeAsString(pubspecContent);
-
-    // Create lib directory
-    final libDir = Directory('packages/app_assets/lib');
-    if (!await libDir.exists()) {
-      await libDir.create();
+''');
+    for (final MapEntry(:key, :value) in dependencies.entries) {
+      pubspec.writeln('  $key: $value');
     }
+    File(
+      p.join(_packagePath, 'pubspec.yaml'),
+    ).writeAsStringSync(pubspec.toString());
 
-    // Create assets directory and copy assets
-    final assetsDir = Directory('packages/app_assets/assets');
-    if (!await assetsDir.exists()) {
-      await assetsDir.create(recursive: true);
-    }
-
-    // Copy assets from main project
-    final sourceAssetsDir = Directory('assets');
-    if (await sourceAssetsDir.exists()) {
-      await _copyDirectory(sourceAssetsDir, assetsDir);
-      if (verbose) {
-        print('📋 Copied assets to app_assets package');
-      }
-    }
-
-    // Create lib/app_assets.dart trigger file
-    final triggerFile = File('packages/app_assets/lib/app_assets.dart');
-    const exportedFiles = '''
-/// Assets package built with env_builder
+    File(p.join(_packagePath, 'lib', 'app_assets.dart')).writeAsStringSync('''
+/// Assets package built with env_builder_cli
 library;
 
 export 'assets.gen.dart';
-''';
-    await triggerFile.writeAsString(exportedFiles);
+''');
 
-    if (verbose) {
-      print('📦 Created app_assets package structure');
+    // Versions before 2.0.0 copied the original files here, in the clear.
+    final copies = Directory(p.join(_packagePath, 'assets'));
+    if (copies.existsSync()) {
+      CliLogger.warning(
+        '${copies.path} holds plain copies of your assets made by an older '
+        'version; nothing uses them any more, you can delete it.',
+      );
     }
   }
 
-  Future<void> _copyDirectory(Directory source, Directory destination) async {
-    await for (final entity in source.list(recursive: true)) {
-      if (entity is File) {
-        final relativePath = entity.path.replaceFirst(source.path, '');
-        final destFile = File('${destination.path}$relativePath');
-        await destFile.create(recursive: true);
-        await entity.copy(destFile.path);
-      }
-    }
-  }
-
-  Future<bool> _addAppAssetsDependency(bool verbose) async {
+  /// Adds `app_assets` to the root pubspec's dependencies when missing.
+  void _addAppAssetsDependency() {
     final pubspecFile = File('pubspec.yaml');
-    if (!await pubspecFile.exists()) {
-      return false;
+    final content = pubspecFile.readAsStringSync();
+    final yaml = loadYaml(content);
+    final dependencies = yaml is YamlMap ? yaml['dependencies'] : null;
+    if (dependencies is YamlMap && dependencies.containsKey('app_assets')) {
+      return;
     }
 
-    var content = await pubspecFile.readAsString();
-
-    // Check if app_assets dependency already exists
-    if (content.contains('app_assets:')) {
-      return true; // Already present
-    }
-
-    // Add app_assets dependency
-    if (content.contains('dependencies:')) {
-      // Insert after existing dependencies
-      final depsIndex = content.indexOf('dependencies:');
-      final nextNewlineIndex = content.indexOf('\n', depsIndex);
-      if (nextNewlineIndex != -1) {
-        final insertPos = nextNewlineIndex + 1;
-        final before = content.substring(0, insertPos);
-        final after = content.substring(insertPos);
-        content = '$before  app_assets:\n    path: packages/app_assets\n$after';
-      }
+    final editor = YamlEditor(content);
+    const dependency = {'path': _packagePath};
+    if (dependencies is YamlMap) {
+      editor.update(['dependencies', 'app_assets'], dependency);
     } else {
-      // Add dependencies section
-      final flutterIndex = content.indexOf('flutter:');
-      if (flutterIndex != -1) {
-        final beforeFlutter = content.substring(0, flutterIndex);
-        final afterFlutter = content.substring(flutterIndex);
-        content =
-            '$beforeFlutter\ndependencies:\n  app_assets:\n    path: packages/app_assets\n\n$afterFlutter';
-      }
+      editor.update(['dependencies'], {'app_assets': dependency});
     }
-
-    await pubspecFile.writeAsString(content);
-
-    // Run flutter pub get
-    if (verbose) {
-      print('📦 Adding app_assets dependency to main project...');
-    }
-    final pubGetResult = await ProcessRunner.runDartCommand([
-      'pub',
-      'get',
-    ], null);
-    if (pubGetResult.exitCode != 0) {
-      stderr.write(pubGetResult.stderr);
-      print(
-        '⚠️ Warning: Failed to add app_assets dependency. You may need to run "flutter pub get" manually.',
-      );
-    }
-
-    return pubGetResult.exitCode == 0;
-  }
-
-  Future<bool> _generateAssetFiles(
-    String encryptMethod,
-    bool compress,
-    bool verbose,
-  ) async {
-    try {
-      final encryptionMethod = encryptMethod == 'aes'
-          ? EncryptionMethod.aes
-          : EncryptionMethod.xor;
-
-      // Generate assets.g.dart
-      final assetsGenerator = AssetsGenerator(
-        compress: compress,
-        svgMinify: true,
-        encryptionMethod: encryptionMethod,
-        chunkSize: 1024,
-      );
-
-      final assetsGContent = await assetsGenerator.generate();
-      if (assetsGContent.isNotEmpty) {
-        final assetsGFile = File('packages/app_assets/lib/assets.g.dart');
-        await assetsGFile.writeAsString(assetsGContent);
-        if (verbose) {
-          print('📝 Generated assets.g.dart');
-        }
-      }
-
-      // Generate assets.gen.dart
-      final assetsGenGenerator = AssetsGenGenerator();
-      final assetsGenContent = await assetsGenGenerator.generate();
-      if (assetsGenContent.isNotEmpty) {
-        final assetsGenFile = File('packages/app_assets/lib/assets.gen.dart');
-        await assetsGenFile.writeAsString(assetsGenContent);
-        if (verbose) {
-          print('📝 Generated assets.gen.dart');
-        }
-      }
-
-      return true;
-    } catch (e) {
-      print('Error generating asset files: $e');
-      return false;
-    }
+    pubspecFile.writeAsStringSync(editor.toString());
+    CliLogger.success('Added app_assets to the root pubspec.yaml');
   }
 }

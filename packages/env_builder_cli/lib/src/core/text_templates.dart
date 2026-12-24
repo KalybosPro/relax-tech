@@ -122,7 +122,7 @@ Crypto operations (the key is asked for when --password is omitted):
       'Do you want to encrypt your .env files in your env package? (y/n): ';
 
   // CLI version
-  static const String cliVersion = '2.0.0';
+  static const String cliVersion = '2.1.0';
   // Dart SDK version from prerequisites
   static const String dartSdkVersion = '3.8.1+';
 }

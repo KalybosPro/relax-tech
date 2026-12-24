@@ -1,3 +1,31 @@
+## 2.1.0
+
+La commande `assets` est corrigée. Le code généré reste compatible avec ce qui fonctionnait en 2.0 : mêmes noms de getters et de groupes, `provider` toujours un getter pour les SVG.
+
+### 🐛 Corrections
+- **Vidéos** : `assets.gen.dart` appelait `VideoPlayerController.memory`, qui n'existe pas, et passait à `VideoPlayer` des paramètres qu'il n'a pas, sans déclarer `video_player` en dépendance ; dès qu'un projet avait une vidéo, le paquet ne compilait pas. `Assets.videos.<fichier>.controller()` renvoie maintenant un `VideoPlayerController` initialisé : la vidéo est écrite une fois dans le dossier temporaire (mobile, desktop) ou lue depuis une URI `data:` (web). La méthode `video()`, qui ne pouvait pas fonctionner, est retirée.
+- **Noms en collision** : `logo.png` et `logo.svg` dans le même dossier, ou deux `home.png` dans des sous-dossiers, produisaient deux déclarations du même nom. Seuls les noms qui entreraient en collision reçoivent désormais le sous-dossier puis l'extension (`logoPng`, `logoSvg`) ; les autres ne changent pas. Les noms réservés (`class.png`), ceux qui commencent par un chiffre (`2x.png`) et les caractères non ASCII donnent des identifiants valides.
+- **SVG non ASCII** : le SVG était décodé octet par octet (`String.fromCharCodes`), ce qui abîmait tout caractère non ASCII (`é` devenait `Ã©`). Il est maintenant décodé en UTF-8 ; le BOM UTF-8 est retiré.
+- **Compression sans perte** : les JPEG étaient réencodés en qualité 85 à chaque génération, perdant de la qualité sans prévenir. Seuls les PNG sont maintenant réencodés, sans perte, et seulement si le résultat est plus petit ; un PNG animé n'est jamais touché. La minification SVG ne retire plus les espaces dans `<text>`.
+- **Copies en clair supprimées** : les fichiers d'origine étaient copiés en clair dans `packages/app_assets/assets/`, ce qui annulait l'obscurcissement. Ils ne sont plus copiés ; la commande signale l'ancien dossier s'il existe.
+- **Chemins Windows** : les commentaires `/// File path:` utilisaient `\` sous Windows ; ils utilisent `/` partout.
+- **Dépendances du paquet** : `app_assets` ne dépend plus que de ce que ses assets demandent (`flutter_svg` pour les SVG, `video_player` et `path_provider` pour les vidéos, `encrypt` pour AES) ; `image`, inutile à l'exécution, est retiré. Le pubspec racine est modifié avec `yaml_edit` au lieu d'une recherche de texte, et `flutter pub get` remplace `dart pub get`.
+- **Codes de sortie** : la commande renvoie 1 quand `pub get` échoue ou qu'aucun asset n'est trouvé.
+
+### ⚡ Taille et performances
+- **Une seule clé** par génération au lieu d'une clé XOR aussi longue que chaque fichier, qui doublait le poids des assets dans l'app.
+- **Données en base64** au lieu de listes de nombres : environ trois fois moins de code source (l'exemple passe de 86 971 à 1 220 lignes).
+- **Déchiffrement unique** : chaque asset est déchiffré au premier accès puis gardé, au lieu de l'être à chaque appel (et à chaque reconstruction de widget, ce qui empêchait aussi le cache d'images de fonctionner).
+- **Sortie stable** : les assets sont triés par chemin et non par taille, donc les fichiers générés ne changent que si les assets changent ; les caches internes, inutiles pour une génération unique, sont retirés.
+- Avertissement au-delà de 5 Mo par fichier.
+
+### 🧹 Divers
+- Les `print` de débogage de la génération sont retirés ; `--verbose` affiche les détails.
+- L'option `--no-compress` en double (déjà fournie par `--[no-]compress`) est retirée.
+- `AssetCrypto.generateKey` et `encryptWithKey` remplacent `encryptXor` / `encryptAsset` (dépréciés).
+- README et DOCUMENTATION décrivent ce que la commande produit réellement, et précisent que les assets sont obscurcis, pas secrets.
+- L'exemple est régénéré.
+
 ## 2.0.0
 
 Version majeure : le code généré change pour les fichiers aux noms personnalisés, et `encrypt` écrit un nouveau format. La commande `assets` n'est pas modifiée.

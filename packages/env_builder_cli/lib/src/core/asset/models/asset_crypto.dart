@@ -7,10 +7,42 @@ import 'package:env_builder_cli/src/core/asset/models/encrypted_asset.dart';
 import 'package:env_builder_cli/src/core/asset/models/encryption_method.dart';
 
 /// Asset cryptography utilities
+///
+/// This is obfuscation, not secrecy: the generated code holds the key next
+/// to the data, so anyone with the app binary can recover the assets. It
+/// keeps them from being copied straight out of the app bundle.
 class AssetCrypto {
   static final Random _random = Random.secure();
 
-  /// Encrypt asset data using XOR method
+  /// A random key for [method], shared by every asset of one generation:
+  /// 32 bytes, used as an AES-256 key or repeated as the XOR pad.
+  static List<int> generateKey(EncryptionMethod method) =>
+      List<int>.generate(32, (_) => _random.nextInt(256));
+
+  /// Encrypts [data] with the shared [key].
+  ///
+  /// XOR repeats [key] over the data, so the output is as long as the input
+  /// (the per-asset key of [encryptXor] doubled it). AES prepends a random
+  /// 16-byte IV to the AES-256 output.
+  static List<int> encryptWithKey(
+    List<int> data,
+    List<int> key,
+    EncryptionMethod method,
+  ) {
+    switch (method) {
+      case EncryptionMethod.xor:
+        return decryptXor(key, data);
+      case EncryptionMethod.aes:
+        final iv = _generateAesIv();
+        final encrypted = encrypt.Encrypter(
+          encrypt.AES(encrypt.Key(Uint8List.fromList(key))),
+        ).encryptBytes(data, iv: iv);
+        return iv.bytes + encrypted.bytes;
+    }
+  }
+
+  /// Encrypt asset data using XOR method, with a key as long as [data].
+  @Deprecated('Use encryptWithKey with one generateKey key for all assets')
   static EncryptedAsset encryptXor(List<int> data) {
     final key = _generateRandomKey(data.length);
     final encrypted = <int>[];
@@ -109,10 +141,12 @@ class AssetCrypto {
     return decoded.reversed.toList();
   }
 
-  /// Encrypt asset based on method
+  /// Encrypt asset based on method, with a key of its own
+  @Deprecated('Use encryptWithKey with one generateKey key for all assets')
   static EncryptedAsset encryptAsset(List<int> data, EncryptionMethod method) {
     switch (method) {
       case EncryptionMethod.xor:
+        // ignore: deprecated_member_use_from_same_package
         return encryptXor(data);
       case EncryptionMethod.aes:
         return encryptAes(data);

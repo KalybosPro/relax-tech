@@ -37,40 +37,30 @@ void main() {
       }
 
       // Change to temp directory to find assets
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-        final result = await generator.generate();
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
+      final result = await generator.generate();
 
-        stopwatch.stop();
+      stopwatch.stop();
 
-        // Verify generated code contains all assets
-        expect(result.isNotEmpty, isTrue);
-        // Check for generated constants (naming may vary)
-        expect(
-          result.contains('const List<int>'),
-          isTrue,
-          reason: 'Should have asset constants',
-        );
-        expect(
-          result.contains('assetdata'),
-          isTrue,
-          reason: 'Should have asset data variables',
-        );
+      // Verify generated code contains all assets
+      expect(result.isNotEmpty, isTrue);
+      // Check for generated constants (naming may vary)
+      expect(
+        'final Uint8List asset'.allMatches(result).length,
+        assetCount,
+        reason: 'Should have one value per asset',
+      );
 
-        // Parallel processing should be faster or at least reasonable
-        // (exact timing is flaky, just ensure it completes)
-        expect(stopwatch.elapsedMilliseconds > 0, isTrue);
-      } finally {
-        Directory.current = originalCwd;
-      }
+      // Parallel processing should be faster or at least reasonable
+      // (exact timing is flaky, just ensure it completes)
+      expect(stopwatch.elapsedMilliseconds > 0, isTrue);
     });
 
     test('Asset generation with many files completes', () async {
@@ -85,25 +75,23 @@ void main() {
         ]);
       }
 
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
+      final result = await generator.generate();
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-        final result = await generator.generate();
-
-        // All assets should be processed
-        expect(result.isNotEmpty, isTrue);
-        expect(result.contains('assetdata'), isTrue);
-        expect(result.contains('_assetkey'), isTrue);
-      } finally {
-        Directory.current = originalCwd;
-      }
+      // All assets should be processed
+      expect(result.isNotEmpty, isTrue);
+      expect(result.contains('final Uint8List asset'), isTrue);
+      expect(
+        'const String _key'.allMatches(result).length,
+        1,
+        reason: 'One key is shared by all assets',
+      );
     });
 
     test('Error in one asset does not block others', () async {
@@ -120,24 +108,18 @@ void main() {
         ...List.filled(100, 2),
       ]);
 
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
+      final result = await generator.generate();
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-        final result = await generator.generate();
-
-        // Should complete despite any issues
-        // Individual asset errors are caught and logged
-        expect(result, isNotNull);
-      } finally {
-        Directory.current = originalCwd;
-      }
+      // Should complete despite any issues
+      // Individual asset errors are caught and logged
+      expect(result, isNotNull);
     });
 
     test('Generated code from parallel processing is valid', () async {
@@ -150,32 +132,23 @@ void main() {
         ]);
       }
 
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
+      final result = await generator.generate();
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-        final result = await generator.generate();
+      // Validate Dart syntax markers
+      expect(result.contains('// GENERATED CODE'), isTrue);
+      expect(result.contains("import 'dart:typed_data'"), isTrue);
+      expect(result.contains('Uint8List _open(String data)'), isTrue);
 
-        // Validate Dart syntax markers
-        expect(result.contains('// GENERATED CODE'), isTrue);
-        expect(result.contains("import 'dart:typed_data'"), isTrue);
-        expect(result.contains('const List<int>'), isTrue);
-        expect(result.contains('get decrypted'), isTrue);
-
-        // Each asset should have key + data + getter
-        expect(
-          result.split('const List<int> _assetkey').length - 1,
-          greaterThanOrEqualTo(1),
-          reason: 'Should have asset keys',
-        );
-      } finally {
-        Directory.current = originalCwd;
+      // One value per asset, named after its path
+      for (var i = 0; i < 3; i++) {
+        expect(result, contains('final Uint8List assetIcon${i}Png = _open('));
       }
     });
 
@@ -191,33 +164,27 @@ void main() {
         ]);
       }
 
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-
-        // Run generation multiple times
-        final results = <String>[];
-        for (var i = 0; i < 2; i++) {
-          results.add(await generator.generate());
-        }
-
-        // Both runs should produce equivalent output (same constants/methods)
-        // Content should be identical despite parallel execution
-        expect(
-          results[0].split('const List<int>').length,
-          equals(results[1].split('const List<int>').length),
-          reason: 'Parallel execution should be deterministic',
-        );
-      } finally {
-        Directory.current = originalCwd;
+      // Run generation multiple times
+      final results = <String>[];
+      for (var i = 0; i < 2; i++) {
+        results.add(await generator.generate());
       }
+
+      // Both runs should produce equivalent output (same constants/methods)
+      // Content should be identical despite parallel execution
+      expect(
+        results[0].split('final Uint8List').length,
+        equals(results[1].split('final Uint8List').length),
+        reason: 'Parallel execution should be deterministic',
+      );
     });
 
     test('Assets processed independently with Future.wait', () async {
@@ -235,34 +202,28 @@ void main() {
         files.add(file);
       }
 
-      final originalCwd = Directory.current.path;
-      Directory.current = tempDir;
+      final generator = AssetsGenerator(
+        compress: false,
+        svgMinify: false,
+        encryptionMethod: EncryptionMethod.aes,
+        chunkSize: 1024,
+        projectDir: tempDir.path,
+      );
+      final stopwatch = Stopwatch()..start();
+      final result = await generator.generate();
+      stopwatch.stop();
 
-      try {
-        final generator = AssetsGenerator(
-          compress: false,
-          svgMinify: false,
-          encryptionMethod: EncryptionMethod.aes,
-          chunkSize: 1024,
-        );
-        final stopwatch = Stopwatch()..start();
-        final result = await generator.generate();
-        stopwatch.stop();
+      // Verify all assets were processed
+      expect(result.isNotEmpty, isTrue);
+      expect('final Uint8List asset'.allMatches(result).length, assetCount);
 
-        // Verify all assets were processed
-        expect(result.isNotEmpty, isTrue);
-        expect(result.contains('assetdata'), isTrue);
-
-        // Generation should complete in reasonable time
-        // (parallelization should prevent timeout on many assets)
-        expect(
-          stopwatch.elapsedMilliseconds < 30000,
-          isTrue,
-          reason: 'Parallelized asset generation should be fast',
-        );
-      } finally {
-        Directory.current = originalCwd;
-      }
+      // Generation should complete in reasonable time
+      // (parallelization should prevent timeout on many assets)
+      expect(
+        stopwatch.elapsedMilliseconds < 30000,
+        isTrue,
+        reason: 'Parallelized asset generation should be fast',
+      );
     });
   });
 }

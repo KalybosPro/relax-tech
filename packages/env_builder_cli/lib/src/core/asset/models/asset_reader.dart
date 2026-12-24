@@ -118,49 +118,47 @@ class AssetReader {
   }
 
   /// Process SVG content for minification
+  ///
+  /// Removes comments and the whitespace between tags. A file with `<text>`
+  /// is only stripped of its comments, since spaces between its tags can be
+  /// visible text.
   static String minifySvg(String svgContent) {
-    try {
-      // Simple string-based minification
-      var minified = svgContent;
-
-      // Remove XML comments
-      minified = minified.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
-
-      // Remove unnecessary whitespace between tags
-      minified = minified.replaceAll(RegExp(r'>\s+<'), '><');
-
-      // Remove leading/trailing whitespace from lines
-      minified = minified.split('\n').map((line) => line.trim()).join('\n');
-
-      // Remove empty lines
-      minified = minified.replaceAll(RegExp(r'\n\s*\n'), '\n');
-
-      return minified.trim();
-    } catch (e) {
-      // If processing fails, return original content
-      return svgContent;
+    final withoutComments = svgContent.replaceAll(
+      RegExp(r'<!--[\s\S]*?-->'),
+      '',
+    );
+    if (withoutComments.contains('<text')) {
+      return withoutComments.trim();
     }
+    return withoutComments
+        .replaceAll(RegExp(r'>\s+<'), '><')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .join('\n')
+        .trim();
   }
 
-  /// Compress image data
+  /// Compresses image data without losing anything.
+  ///
+  /// A PNG is re-encoded at the highest compression level and kept only
+  /// when that is smaller; an animated PNG is left alone, since only its
+  /// first frame would survive. Other formats are returned as they are:
+  /// re-encoding a JPEG or WebP would lower its quality.
   static List<int> compressImage(List<int> bytes, String extension) {
+    if (extension.toLowerCase() != 'png') {
+      return bytes;
+    }
     try {
-      final image = img.decodeImage(Uint8List.fromList(bytes));
-      if (image == null) {
+      final image = img.decodePng(Uint8List.fromList(bytes));
+      if (image == null || image.numFrames > 1) {
         return bytes;
       }
-
-      // Compress based on format
-      switch (extension.toLowerCase()) {
-        case 'png':
-          return img.encodePng(image, level: 6).toList();
-        case 'jpg':
-        case 'jpeg':
-          return img.encodeJpg(image, quality: 85).toList();
-        default:
-          return bytes;
-      }
-    } catch (e) {
+      final encoded = img.encodePng(image, level: 9);
+      return encoded.length < bytes.length ? encoded : bytes;
+    } on Object {
+      // A malformed PNG can throw errors as well as exceptions; embed it
+      // untouched rather than fail the whole generation.
       return bytes;
     }
   }

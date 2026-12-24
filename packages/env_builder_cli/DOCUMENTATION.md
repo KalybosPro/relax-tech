@@ -125,7 +125,7 @@ Add to your `pubspec.yaml`:
 
 ```yaml
 dev_dependencies:
-  env_builder_cli: ^2.0.0
+  env_builder_cli: ^2.1.0
 ```
 
 ### Verification
@@ -320,7 +320,8 @@ env_builder aab --target=lib/main_production.dart
 
 ### Assets Command
 
-Encrypts and embeds assets directly in your Dart code.
+Embeds the files under `assets/` in Dart code, obfuscated, instead of shipping
+them as plain files in the app bundle.
 
 **Usage:**
 ```bash
@@ -328,58 +329,60 @@ env_builder assets [options]
 ```
 
 **Options:**
-- `--encrypt, -e`: Encryption method (`xor` or `aes`, default: `xor`)
-- `--no-compress`: Disable image compression and SVG minification
+- `--encrypt, -e`: Obfuscation method (`xor` or `aes`, default: `xor`)
+- `--[no-]compress`: Lossless PNG re-encoding and SVG minification (default: on)
 - `--verbose`: Detailed output during generation
 
 **Examples:**
 ```bash
-# Generate encrypted assets with XOR encryption (default)
-env_builder assets
-
-# Use AES encryption instead
-env_builder assets --encrypt=aes
-
-# Disable compression and show detailed output
+env_builder assets                  # XOR (default)
+env_builder assets --encrypt=aes    # AES
 env_builder assets --no-compress --verbose
 ```
 
 **What it does:**
-1. Scans the `assets/` directory for supported files
-2. Applies compression to images and minification to SVGs (unless disabled)
-3. Encrypts asset data using the specified method
-4. Generates Dart files with embedded encrypted assets:
-   - `lib/src/generated/assets.g.dart`: Raw encrypted data access
-   - `lib/src/generated/assets.widgets.g.dart`: Pre-built widgets
-   - `lib/src/generated/assets.gen.dart`: Flutter_gen compatible API
-5. Creates `build.yaml` with asset generation configuration
-6. Updates project structure for zero-runtime dependencies
+1. Scans the `assets/` directory for supported files (sorted by path, so the
+   output only changes when the assets do)
+2. Compresses losslessly (unless `--no-compress`): a PNG is re-encoded and
+   kept only when smaller, animated PNGs are left alone; SVGs lose comments
+   and the whitespace between tags (not inside `<text>`). JPEG, GIF and WebP
+   files are embedded as they are
+3. Obfuscates the data with one random key shared by all assets
+4. Writes the `packages/app_assets` package:
+   - `lib/assets.g.dart`: one value per file (base64 data, decrypted the first
+     time it is used, then kept)
+   - `lib/assets.gen.dart`: the typed API (`Assets.<folder>.<file>`)
+   - `pubspec.yaml`: only the dependencies the assets need
+5. Adds `app_assets` to the root `pubspec.yaml` and runs `flutter pub get`
+   (in the project and in the package)
+
+The original files are not copied. Versions before 2.1.0 copied them, in the
+clear, to `packages/app_assets/assets/`; the command warns when that folder is
+still there.
 
 **Supported Asset Types:**
 - **Images**: PNG, JPG, JPEG, GIF, WebP
 - **Videos**: MP4, WebM, MOV, AVI, MKV
-- **SVGs**: SVG files with automatic minification
+- **SVGs**: SVG files (UTF-8, UTF-16 or Latin-1)
 
-**Encryption Options:**
-- **XOR**: Fast, lightweight encryption (recommended for most cases)
-- **AES**: Slower but more secure encryption (use for highly sensitive assets)
+**Obfuscation, not encryption:** XOR and AES both keep the key in the
+generated code. They stop the files from being copied straight out of the app
+bundle; anyone with the app binary can still recover them. XOR is faster; AES
+adds the `encrypt` package.
 
-**Generated Code Examples:**
+**Generated API:**
 
 ```dart
-// assets.g.dart - Raw encrypted data access
-final logo = Assets.logo; // AssetGenImage
-final iconSvg = Assets.icon; // String
-final videoBytes = Assets.videoIntro; // Uint8List
-
-// assets.widgets.g.dart - Pre-built widgets
-final videoController = Assets.videoIntroController(); //Future<VideoPlayerController>
-
-// assets.gen.dart - Flutter_gen compatible API
-final logoImage = Assets.images.logo; // AssetGenImage
-final iconSvg = Assets.svgs.icon; // SvgGenImage
-final videoPlayer = Assets.videos.intro; // VideoGenImage
+Assets.images.logo                 // AssetGenImage: .image(), .provider(), .bytes
+Assets.images.icon                 // SvgGenImage: .svg(), .provider, .svgString
+Assets.videos.intro                // VideoGenImage: .controller(), .bytes
+await Assets.videos.intro.controller()  // initialized VideoPlayerController
+Assets.images.values               // every asset of the folder
 ```
+
+Files directly in `assets/` are in `Assets.misc`. When two files of a folder
+would share a getter (`logo.png` and `logo.svg`), the sub-folder and then the
+extension are added (`logoPng`, `logoSvg`).
 
 ### Version Command
 
@@ -468,14 +471,13 @@ your-flutter-project/
 │   │   └── icon.svg
 │   └── videos/
 │       └── intro.mp4
-├── lib/
-│   └── src/
-│       └── generated/
-│           ├── assets.g.dart (encrypted asset data)
-│           ├── assets.widgets.g.dart (widget helpers)
-│           └── assets.gen.dart (flutter_gen compatible API)
-├── build.yaml (asset generation configuration)
-├── pubspec.yaml (updated with env dependency)
+├── packages/app_assets/ (after `env_builder assets`)
+│   ├── lib/
+│   │   ├── app_assets.dart (exports assets.gen.dart)
+│   │   ├── assets.g.dart (obfuscated asset data)
+│   │   └── assets.gen.dart (typed API)
+│   └── pubspec.yaml
+├── pubspec.yaml (updated with env and app_assets dependencies)
 └── .gitignore (updated with env rules)
 ```
 
@@ -610,9 +612,10 @@ Parses `.env` files according to standard format:
 
 #### EnvCrypto
 Manages encryption/decryption operations:
-- AES encryption for sensitive files
-- Password-based key derivation
-- File I/O for encrypted content
+- PBKDF2-HMAC-SHA256 key derivation (600 000 rounds, random salt)
+- AES-256-GCM encryption, which detects a wrong key or a modified file
+- Reading of the 1.x format
+- `Future<bool>` results: `true` once the output is written
 
 #### FileSystemManager
 Handles file system operations:
@@ -735,61 +738,58 @@ void main() {
 
 ### Using Encrypted Assets
 
-After running `env_builder assets`, you can use encrypted assets in your Flutter widgets:
+After running `env_builder assets`:
 
 ```dart
+import 'package:app_assets/app_assets.dart';
 import 'package:flutter/material.dart';
-import 'package:my_app/src/generated/assets.gen.dart';
+import 'package:video_player/video_player.dart';
 
-class MyHomePage extends StatelessWidget {
+class MyHomePage extends StatefulWidget {
+  const MyHomePage({super.key});
+
+  @override
+  State<MyHomePage> createState() => _MyHomePageState();
+}
+
+class _MyHomePageState extends State<MyHomePage> {
+  VideoPlayerController? _video;
+
+  @override
+  void initState() {
+    super.initState();
+    Assets.videos.intro.controller().then((c) => setState(() => _video = c));
+  }
+
+  @override
+  void dispose() {
+    _video?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Encrypted Assets Example'),
-      ),
       body: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          // Using encrypted image with pre-built widget
-          Assets.images.logoImage(),
-
-          // Using encrypted SVG with custom styling
-          Assets.svgs.iconSvg(),
-
-          // Using encrypted video with FutureBuilder
-          FutureBuilder<VideoPlayer>(
-            future: Assets.videos.intro.video(),
-            builder: (context, snapshot) {
-              if (snapshot.hasData) {
-                return SizedBox(height: 200, child: snapshot.data);
-              }
-              return CircularProgressIndicator();
-            },
-          ),
-
-          // Using raw encrypted data for custom processing
-          FutureBuilder<Uint8List>(
-            future: _decryptAsset(Assets.logo),
-            builder: (context, snapshot) {
-              if (snapshot.hasData) {
-                return Image.memory(snapshot.data!);
-              }
-              return CircularProgressIndicator();
-            },
-          ),
+        children: [
+          Assets.images.logo.image(width: 120),
+          Assets.images.icon.svg(width: 24),
+          if (_video != null)
+            AspectRatio(
+              aspectRatio: _video!.value.aspectRatio,
+              child: VideoPlayer(_video!),
+            ),
+          // The raw bytes, for anything else
+          Text('${Assets.images.logo.bytes.length} bytes'),
         ],
       ),
     );
   }
-
-  Future<Uint8List> _decryptAsset(Uint8List encryptedData) async {
-    // Custom decryption logic if needed
-    // Implementation depends on your encryption method
-    return encryptedData; // Placeholder
-  }
 }
 ```
+
+On mobile and desktop a video is written once to the temporary directory and
+played from there; on the web it is played from a `data:` URI.
 
 ## Security
 
@@ -821,18 +821,20 @@ class MyHomePage extends StatelessWidget {
 
 ### Encryption Flow
 
-1. Build command identifies sensitive variables
-2. Prompts user for encryption decision
-3. If encryption chosen:
-   - Requests encryption password
-   - Encrypts .env files using AES
-   - Deletes original plaintext files
-   - Updates generated code to use encrypted paths
+1. `build` asks whether to encrypt the `.env` copies in the env package
+2. If yes, it asks for the key twice (at least 8 characters)
+3. Every copy is encrypted to `<file>.encrypted` (PBKDF2-HMAC-SHA256 +
+   AES-256-GCM); the plain copies are deleted only once all of them are
+   encrypted
+4. The generated code does not change: envied already read the values when
+   `build_runner` ran
 
 ### Security Features
 
-- **Obfuscation**: Envied automatically obfuscates sensitive values
-- **Encryption**: AES encryption for entire files
+- **Obfuscation**: Envied obfuscates the values compiled into the app; they
+  are not encrypted, and anyone with the binary can recover them, so keep
+  real secrets on a server
+- **Encryption**: authenticated AES-256-GCM for `.env` files at rest
 - **Access Control**: Compile-time safe access prevents typos
 - **Git Integration**: Automatic .gitignore updates
 
