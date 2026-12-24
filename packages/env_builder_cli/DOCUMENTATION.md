@@ -125,7 +125,7 @@ Add to your `pubspec.yaml`:
 
 ```yaml
 dev_dependencies:
-  env_builder_cli: ^1.1.5
+  env_builder_cli: ^2.0.0
 ```
 
 ### Verification
@@ -208,30 +208,42 @@ env_builder build --output-dir=custom_env
 ```
 
 **What it does:**
-1. Scans for `.env*` files (or uses specified files)
-2. Creates `packages/env/` directory structure
-3. Copies environment files to the package
-4. Generates Dart classes with Envied annotations
-5. Updates pubspec.yaml files
-6. Runs `flutter pub get`
-7. Executes `build_runner build` for code generation
-8. Prompts for encryption of sensitive files
+1. Picks `.env` and every `.env.<name>` (not `.envrc`, `.env.example`,
+   `.env.sample`, `.env.template` or `*.encrypted` / `*.decrypted`), or uses
+   the specified files
+2. Stops with a clear message when two files are the same flavor or two keys
+   of a file give the same Dart name, before anything is written
+3. Creates `packages/env/` directory structure
+4. Copies environment files to the package
+5. Generates Dart classes with Envied annotations
+6. Updates pubspec.yaml files (an existing env package pubspec keeps its
+   other dependencies)
+7. Runs `flutter pub get`
+8. Executes `build_runner build` for code generation
+9. Prompts for encryption of the copies in the env package; they are removed
+   only once every one of them is encrypted
 
 ### Encrypt Command
 
-Encrypts environment files using AES encryption.
+Encrypts environment files: PBKDF2-HMAC-SHA256 (600 000 rounds, random
+salt) derives the key, AES-256-GCM encrypts and authenticates the content.
 
 **Usage:**
 ```bash
-env_builder encrypt --password=<key> <file>
+env_builder encrypt [--password=<key>] [input] [output]
 ```
+
+`input` defaults to `.env`, `output` to `<input>.encrypted`. Without
+`--password` the key is asked for twice without being shown, which keeps it
+out of your shell history. Keys need at least 8 characters.
 
 **Example:**
 ```bash
-env_builder encrypt --password=mySecretKey .env.production
+env_builder encrypt .env.production
 ```
 
-Creates `.env.production.encrypted` file.
+Creates `.env.production.encrypted` file. Exits with `1` when nothing was
+written.
 
 ### Decrypt Command
 
@@ -239,12 +251,16 @@ Decrypts previously encrypted environment files.
 
 **Usage:**
 ```bash
-env_builder decrypt --password=<key> <file>
+env_builder decrypt [--password=<key>] [input] [output]
 ```
+
+`input` defaults to `.env.encrypted`, `output` to `.env.decrypted`. A wrong
+key or a modified file is reported (exit code `1`) and nothing is written.
+Files encrypted by 1.x still decrypt.
 
 **Example:**
 ```bash
-env_builder decrypt --password=mySecretKey .env.production.encrypted
+env_builder decrypt .env.production.encrypted .env.production
 ```
 
 ### APK Build Command
@@ -399,17 +415,29 @@ MULTILINE_VALUE="line one\nline two"
 - `KEY=value`
 - `KEY="quoted value"`
 - `KEY='single quoted'`
-- Comments with `#`
+- `export KEY=value`
+- Comments with `#` (an unquoted `#` ends the value)
+- `\n` and `\"` inside double quotes, `$OTHER_KEY` / `${OTHER_KEY}` references
 - Empty lines (ignored)
+
+These are the rules envied applies when it reads the values, so the CLI and
+the generated code always agree on the keys. A value cannot span several
+lines, and the first of two identical keys wins.
 
 ### Naming Conventions
 
 The tool uses specific naming conventions:
 
 - **Environment files**: `.env.<flavor>` (e.g., `.env.development`)
-- **Generated classes**: `Env<Flavor>` (e.g., `EnvDevelopment`)
-- **Dart files**: `env.<suffix>.dart` (e.g., `env.development.dart`)
-- **Variables**: `SCREAMING_SNAKE_CASE` → `camelCase`
+- **Flavors**: `development` (`.env.development`, `.env.dev`), `production`
+  (`.env.production`, `.env.prod`, `.env`), `staging` (`.env.staging`,
+  `.env.stg`, `.env.stage`); any other name is its own flavor
+  (`.env.ci` → `ci`, `.env.qa-eu` → `qaEu`)
+- **Generated classes**: `EnvDev`, `EnvProd`, `EnvStg`, or `Env<Name>` for
+  other flavors (e.g., `EnvCi`)
+- **Dart files**: `env.<suffix>.dart` (e.g., `env.dev.dart`, `env.ci.dart`)
+- **Variables**: `SCREAMING_SNAKE_CASE` → `camelCase`; reserved names get a
+  `Value` suffix (`CLASS` → `classValue`)
 
 ### Project Structure
 
@@ -422,12 +450,13 @@ your-flutter-project/
 │       ├── .env.development
 │       ├── .env.production
 │       ├── lib/
+│       │   ├── env.dart (barrel export)
 │       │   └── src/
-│       │       ├── env.development.dart
-│       │       ├── env.production.dart
-│       │       ├── env.dart (enum definitions)
-│       │       └── app_flavor.dart
-│       ├── env.dart (barrel export)
+│       │       ├── env.dev.dart
+│       │       ├── env.prod.dart
+│       │       ├── enums.dart (Env enum)
+│       │       └── config/
+│       │           └── app_flavor.dart
 │       ├── pubspec.yaml
 │       └── test/
 │           └── env_test.dart
@@ -457,25 +486,29 @@ your-flutter-project/
 Generated classes use the [Envied](https://pub.dev/packages/envied) package for compile-time code generation:
 
 ```dart
-// env.development.dart
+// lib/src/env.dev.dart
 import 'package:envied/envied.dart';
 
-part 'env.development.g.dart';
+part 'env.dev.g.dart';
 
 @Envied(path: '.env.development', obfuscate: true)
-abstract class EnvDevelopment {
-  @EnviedField(varName: 'BASE_URL')
-  static const String baseUrl = _EnvDevelopment.baseUrl;
+abstract class EnvDev {
+  /// The value for Base Url.
+  @EnviedField(varName: 'BASE_URL', obfuscate: true)
+  static final String baseUrl = _EnvDev.baseUrl;
 
+  /// The value for Api Key.
   @EnviedField(varName: 'API_KEY', obfuscate: true)
-  static final String apiKey = _EnvDevelopment.apiKey;
+  static final String apiKey = _EnvDev.apiKey;
 }
 ```
 
 ### Enum Definitions
 
+`Env` has one value for every key found in any of the files:
+
 ```dart
-// env.dart
+// lib/src/enums.dart
 enum Env {
   baseUrl('BASE_URL'),
   apiKey('API_KEY');
@@ -490,7 +523,7 @@ typedef EnvValue = String Function(Env env);
 ### App Flavor Classes
 
 ```dart
-// app_flavor.dart
+// lib/src/config/app_flavor.dart
 enum Flavor { development, production }
 
 class AppFlavor extends AppEnv {
@@ -502,11 +535,17 @@ class AppFlavor extends AppEnv {
 
   @override
   String getEnv(Env env) => switch(env){
-    Env.baseUrl => switch(flavor){
-      Flavor.development => EnvDevelopment.baseUrl,
-      Flavor.production => EnvProduction.baseUrl,
+    Env.baseUrl => switch (flavor) {
+      Flavor.development => EnvDev.baseUrl,
+      Flavor.production => EnvProd.baseUrl,
     },
-    // ... other env vars
+    // A key that .env.production lacks:
+    Env.debugToken => switch (flavor) {
+      Flavor.development => EnvDev.debugToken,
+      Flavor.production => throw UnsupportedError(
+        'DEBUG_TOKEN is not set in .env.production',
+      ),
+    },
   };
 }
 ```
@@ -539,7 +578,7 @@ abstract class EnvBuilder {
   void writeEnvTestFile(String path);
 
   // Package management
-  void updatePubspecYaml(File pubspecFile, String path);
+  Future<void> updatePubspecYaml(File pubspecFile, String path);
   void updateRootPubspecWithEnvPackage(String rootPubspecPath);
 
   // Process execution

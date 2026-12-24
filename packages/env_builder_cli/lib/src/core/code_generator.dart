@@ -12,15 +12,6 @@ import 'core.dart';
 /// - Application flavor classes for runtime configuration
 /// - Test files with basic setup
 class CodeGenerator {
-  /// Generates the part statement for generated files
-  static String _generatePartStatement(String suffix) {
-    if (suffix.isEmpty) {
-      return '''part 'env.g.dart';''';
-    } else {
-      return '''part 'env.$suffix.g.dart';''';
-    }
-  }
-
   /// Generates export statement for the package
   static String generateFileExporter(String suffix) {
     if (suffix.isEmpty) {
@@ -30,64 +21,131 @@ class CodeGenerator {
     }
   }
 
+  /// Checks that [paths] can be turned into one env package, and throws an
+  /// [EnvBuildException] saying how to fix them when they cannot.
+  ///
+  /// Two files must not give the same flavor (`.env` and `.env.production`
+  /// both give `production`), two keys of one file must not give the same
+  /// Dart name (`API_KEY` and `api-key` both give `apiKey`), and the files
+  /// together must define at least one variable.
+  static void checkEnvFiles(List<String> paths) {
+    final byFlavor = <String, String>{};
+    for (final path in paths) {
+      final flavor = EnvFlavor.fromFileName(path);
+      final other = byFlavor[flavor.name];
+      if (other != null) {
+        throw EnvBuildException(
+          '${p.basename(other)} and ${p.basename(path)} are both the '
+          '"${flavor.name}" flavor. Rename one of them, for example to '
+          '.env.<flavor>, or leave one out of --env-file.',
+        );
+      }
+      byFlavor[flavor.name] = path;
+    }
+
+    for (final path in paths) {
+      final byField = <String, String>{};
+      for (final key in EnvFileParser.parseEnvFile(File(path)).keys) {
+        final field = NamingUtils.toFieldName(key);
+        final other = byField[field];
+        if (other != null) {
+          throw EnvBuildException(
+            'In ${p.basename(path)}, $other and $key both become the Dart '
+            'name "$field". Rename one of them.',
+          );
+        }
+        byField[field] = key;
+      }
+    }
+
+    if (_keysOf(paths).isEmpty) {
+      throw EnvBuildException(
+        'No variables found in ${paths.map(p.basename).join(', ')}. '
+        'Add at least one KEY=value line.',
+      );
+    }
+  }
+
+  /// One line per key that some of [paths] define and others do not, e.g.
+  /// `DEBUG_TOKEN is not set in .env.production`.
+  ///
+  /// Such keys still get an `Env` value; reading them in a flavor that does
+  /// not set them throws an [UnsupportedError].
+  static List<String> missingKeys(List<String> paths) {
+    final missing = <String>[];
+    for (final key in _keysOf(paths)) {
+      for (final path in paths) {
+        if (!EnvFileParser.parseEnvFile(File(path)).containsKey(key)) {
+          missing.add('$key is not set in ${p.basename(path)}');
+        }
+      }
+    }
+    return missing;
+  }
+
+  /// Every key of [paths], in the order they first appear.
+  static List<String> _keysOf(List<String> paths) {
+    final keys = <String>{};
+    for (final path in paths) {
+      keys.addAll(EnvFileParser.parseEnvFile(File(path)).keys);
+    }
+    return keys.toList();
+  }
+
   /// Generates environment class content
   static String generateEnvClassContent(
     String envFileName,
     String envClassName,
     File envFile,
   ) {
-    final suffix = NamingUtils.getEnvironmentSuffix(envFileName);
+    final flavor = EnvFlavor.fromFileName(envFileName);
     final envFileRelative = p.basename(envFileName);
-    final className = NamingUtils.capitalizeFirst(suffix);
     final envFileContent = EnvFileParser.parseEnvFile(envFile);
-    final partOf = _generatePartStatement(suffix);
-
-    // Build all field declarations in single pass
-    final fieldBuffer = StringBuffer();
-    for (final key in envFileContent.keys) {
-      final keyName = NamingUtils.toCamelCase(key);
-      final comment = NamingUtils.generateCommentFromKey(key);
-      fieldBuffer.write('''  /// $comment
-  @EnviedField(varName: '$key', obfuscate: true)
-  static final String $keyName = _Env$className.$keyName;
-''');
-    }
-
-    return '''import 'package:envied/envied.dart';
-
-$partOf
-
-@Envied(path: '$envFileRelative', obfuscate: true)
-abstract class Env$className {
-${fieldBuffer.toString()}
-}
-''';
-  }
-
-  /// Generates enum class content for environment variables
-  static String generateEnumClassContent(File file) {
-    final envFileContent = EnvFileParser.parseEnvFile(file);
 
     final fields = envFileContent.keys
         .map((key) {
-          final keyName = NamingUtils.toCamelCase(key);
+          final keyName = NamingUtils.toFieldName(key);
           final comment = NamingUtils.generateCommentFromKey(key);
-
           return '''
   /// $comment
-  $keyName('$key'),
+  @EnviedField(varName: '${_escape(key)}', obfuscate: true)
+  static final String $keyName = _$envClassName.$keyName;
 ''';
         })
-        .join('\n')
-        .replaceFirst(RegExp(r',\s*$'), '');
+        .join('\n');
+
+    return '''
+import 'package:envied/envied.dart';
+
+part '${flavor.partFileName}';
+
+@Envied(path: '${_escape(envFileRelative)}', obfuscate: true)
+abstract class $envClassName {
+$fields}
+''';
+  }
+
+  /// Generates enum class content for the environment variables of [file].
+  static String generateEnumClassContent(File file) =>
+      generateEnumClassContentFromFiles([file.path]);
+
+  /// Generates the `Env` enum: one value for every key of [paths].
+  static String generateEnumClassContentFromFiles(List<String> paths) {
+    final fields = _keysOf(paths)
+        .map(
+          (key) =>
+              '''
+  /// ${NamingUtils.generateCommentFromKey(key)}
+  ${NamingUtils.toFieldName(key)}('${_escape(key)}')''',
+        )
+        .join(',\n\n');
 
     return '''
 /// {@template env}
 /// A Very Good Package generated by Env Builder CLI.
 /// {@endtemplate}
 enum Env {
-
-  $fields;
+$fields;
 
   /// {@macro env}
   const Env(this.name);
@@ -104,44 +162,49 @@ typedef EnvValue = String Function(Env env);
 
   /// Generates app flavor content
   static String generateAppFlavorContent(List<String> paths) {
-    final flavors = paths.map(NamingUtils.getFlavor).join(', ');
-    final envContents = EnvFileParser.parseEnvFile(File(paths.first));
+    final files = [
+      for (final path in paths)
+        (
+          flavor: EnvFlavor.fromFileName(path),
+          name: p.basename(path),
+          keys: EnvFileParser.parseEnvFile(File(path)),
+        ),
+    ];
+    final flavorNames = files.map((file) => file.flavor.name).join(', ');
 
-    final getEnvContent = envContents.keys
+    final cases = _keysOf(paths)
         .map((key) {
-          final keyName = NamingUtils.toCamelCase(key);
-          final fields = flavors
-              .split(', ')
-              .map((e) {
-                final className = NamingUtils.getEnvironmentClassName(e);
-                return '''
-  Flavor.$e => $className.$keyName,
-''';
-              })
+          final keyName = NamingUtils.toFieldName(key);
+          final arms = files
+              .map(
+                (file) => file.keys.containsKey(key)
+                    ? '      Flavor.${file.flavor.name} => '
+                          '${file.flavor.className}.$keyName,'
+                    : '      Flavor.${file.flavor.name} => throw UnsupportedError(\n'
+                          "        '${_escape(key)} is not set in "
+                          "${_escape(file.name)}',\n"
+                          '      ),',
+              )
               .join('\n');
-
           return '''
-  Env.$keyName => switch(flavor){
-  $fields
-},
-''';
+    Env.$keyName => switch (flavor) {
+$arms
+    },''';
         })
         .join('\n');
 
-    final factories = flavors
-        .split(', ')
+    final factories = files
         .map(
-          (flavor) =>
-              '''
-factory AppFlavor.$flavor() => const AppFlavor._(flavor: Flavor.$flavor);
-''',
+          (file) =>
+              '  factory AppFlavor.${file.flavor.name}() =>\n'
+              '      const AppFlavor._(flavor: Flavor.${file.flavor.name});',
         )
-        .join('\n');
+        .join('\n\n');
 
     return '''
 import 'package:${TextTemplates.packageName}/${TextTemplates.packageName}.dart';
 
-enum Flavor { $flavors }
+enum Flavor { $flavorNames }
 
 sealed class AppEnv {
   const AppEnv();
@@ -150,19 +213,25 @@ sealed class AppEnv {
 }
 
 class AppFlavor extends AppEnv {
-  $factories
+$factories
 
   const AppFlavor._({required this.flavor});
 
   final Flavor flavor;
 
   @override
-  String getEnv(Env env) => switch(env){
-    $getEnvContent
+  String getEnv(Env env) => switch (env) {
+$cases
   };
 }
 ''';
   }
+
+  /// Escapes [text] for a single-quoted Dart string.
+  static String _escape(String text) => text
+      .replaceAll(r'\', r'\\')
+      .replaceAll("'", r"\'")
+      .replaceAll(r'$', r'\$');
 
   /// Generates test file content
   static String generateTestFileContent() => '''

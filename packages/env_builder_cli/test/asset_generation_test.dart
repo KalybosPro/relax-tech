@@ -326,7 +326,20 @@ ANOTHER_VALID=test''';
           result['DATABASE_URL'],
           equals('postgres://user:p@ss!@localhost:5432/db'),
         );
+        // Like envied (which reads the values the app gets), an unquoted
+        // `#` starts a comment.
+        expect(result['API_KEY'], equals('sk!@'));
+      });
+
+      test('should keep # inside quoted values', () async {
+        const envContent = 'API_KEY=\'sk!@#\$%^&*()\'\nURL="http://x/#top"';
+        final envFile = File(p.join(tempDir.path, '.env.quoted'));
+        await envFile.writeAsString(envContent);
+
+        final result = EnvFileParser.parseEnvFile(envFile);
+
         expect(result['API_KEY'], equals(r'sk!@#$%^&*()'));
+        expect(result['URL'], equals('http://x/#top'));
       });
 
       test('should handle values with equals signs', () async {

@@ -28,7 +28,7 @@ class PackageConfigurator {
     final pubspecFile = File(pubspecFilePath);
 
     try {
-      envBuilder.updatePubspecYaml(pubspecFile, envPackageDir.path);
+      await envBuilder.updatePubspecYaml(pubspecFile, envPackageDir.path);
     } catch (e) {
       throw FileSystemException('Error updating env package pubspec.yaml: $e');
     }

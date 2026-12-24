@@ -25,9 +25,6 @@ class _CachedParse {
 /// - Optimized parsing with minimal allocations
 /// - Includes intelligent caching to avoid re-parsing unchanged files
 class EnvFileParser {
-  static const int doubleQuote = 0x22;
-  static const int singleQuote = 0x27;
-  static const int hash = 0x23;
   static const int maxCacheSize = 500; // Max files to cache
   static const int maxCacheMemoryMB = 100; // Max ~100MB in cache
 
@@ -174,14 +171,24 @@ class EnvFileParser {
     }
   }
 
-  /// Standard memory-based parsing for smaller files
+  /// Reads the file line by line, the way `envied_generator` does.
+  ///
+  /// The CLI only takes the keys from here: the values that end up in the
+  /// app are read again by `envied_generator` when `build_runner` runs. The
+  /// two must therefore agree on which keys a file holds, so this follows
+  /// the same rules (those of the `dotenv` package):
+  /// - `export KEY=value` is the same as `KEY=value`;
+  /// - `#` starts a comment, unless it is inside quotes;
+  /// - one pair of surrounding `"` or `'` is removed; inside `"`, `\"` and
+  ///   `\n` are unescaped and `$OTHER_KEY` is replaced by an earlier value;
+  /// - a value ends at the end of its line (no multi-line values);
+  /// - when a key appears twice, the first value wins.
   static Map<String, String> _parseEnvFileMemory(File file) {
     final envVars = <String, String>{};
 
-    final lines = file.readAsLinesSync();
-    for (final line in lines) {
-      final parsed = _parseEnvLine(line);
-      if (parsed != null) {
+    for (final line in file.readAsLinesSync()) {
+      final parsed = _parseEnvLine(line, envVars);
+      if (parsed != null && !envVars.containsKey(parsed.key)) {
         envVars[parsed.key] = parsed.value;
       }
     }
@@ -189,49 +196,63 @@ class EnvFileParser {
     return envVars;
   }
 
-  /// Parse a single .env line and return key-value pair
-  /// Optimized for minimal allocations and early termination
-  static _EnvLineParseResult? _parseEnvLine(String line) {
-    final length = line.length;
-    // Fast path: empty line or comment
-    if (length == 0 || line.codeUnitAt(0) == hash) {
+  static final RegExp _leadingExport = RegExp(r'''^ *export ?''');
+  static final RegExp _comment = RegExp(r'''#[^'"]*$''');
+  static final RegExp _commentWithQuotes = RegExp(r'''#.*$''');
+  static final RegExp _surroundQuotes = RegExp(r'''^(["'])(.*?[^\\])\1''');
+  static final RegExp _bashVar = RegExp(
+    r'''(\\)?(\$)(?:{)?([a-zA-Z_][\w]*)+(?:})?''',
+  );
+
+  /// Parses one line into a key and its value, or `null` when the line
+  /// holds no variable. [earlier] gives the values `$NAME` refers to.
+  static _EnvLineParseResult? _parseEnvLine(
+    String line,
+    Map<String, String> earlier,
+  ) {
+    final stripped = line.replaceAll(_comment, '').trim();
+    final equals = stripped.indexOf('=');
+    if (equals < 0) {
+      if (stripped.isNotEmpty) {
+        CliLogger.debug('Skipping line without "=": "$line"');
+      }
       return null;
     }
 
-    final index = line.indexOf('=');
-    if (index <= 0) {
-      CliLogger.debug('Skipping malformed line (no = found): "$line"');
-      return null; // No = or = at start
-    }
-
-    final key = line.substring(0, index).trim();
+    final key = stripped
+        .substring(0, equals)
+        .replaceAll(_leadingExport, '')
+        .trim();
     if (key.isEmpty) {
       CliLogger.debug('Skipping line with empty key: "$line"');
       return null;
     }
 
-    // Parse value with optimized quote removal
-    var value = line.substring(index + 1).trim();
-
-    // Optimized quote removal: avoid substring if possible
-    if (value.length >= 2) {
-      final firstChar = value.codeUnitAt(0);
-      // Check if it's a quote character
-      if (firstChar == doubleQuote || firstChar == singleQuote) {
-        final lastChar = value.codeUnitAt(value.length - 1);
-        // Only substring if quotes match
-        if (firstChar == lastChar) {
-          // Avoid unnecessary substring allocation
-          value = value.substring(1, value.length - 1);
-        } else {
-          CliLogger.debug('Skipping line with mismatched quotes: "$line"');
-          return null;
-        }
-      }
+    final rhs = stripped.substring(equals + 1).trim();
+    final quoted = _surroundQuotes.firstMatch(rhs);
+    if (quoted == null) {
+      final value = rhs.replaceAll(_commentWithQuotes, '').trim();
+      return _EnvLineParseResult(key, _interpolate(value, earlier));
     }
 
-    return _EnvLineParseResult(key, value);
+    final quote = quoted.group(1)!;
+    final inner = quoted.group(2)!;
+    if (quote == "'") {
+      return _EnvLineParseResult(key, inner.replaceAll(r"\'", "'"));
+    }
+    final unescaped = inner.replaceAll(r'\"', '"').replaceAll(r'\n', '\n');
+    return _EnvLineParseResult(key, _interpolate(unescaped, earlier));
   }
+
+  /// Replaces `$NAME` and `${NAME}` with earlier values; `\$` stays a `$`.
+  static String _interpolate(String value, Map<String, String> earlier) => value
+      .replaceAllMapped(_bashVar, (match) {
+        if (match.group(1) == r'\') {
+          return match.input.substring(match.start, match.end);
+        }
+        return earlier[match.group(3)!] ?? '';
+      })
+      .replaceAll(r'\$', r'$');
 }
 
 /// Helper class for parsing results

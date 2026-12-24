@@ -6,29 +6,35 @@ class TextTemplates {
   /// Hold the package name
   static String packageName = '';
 
+  /// Where the env package lives, relative to the project root, in the
+  /// form written into the root pubspec (e.g. `packages/env`).
+  static String packagePath = 'packages/env';
+
   // Usage messages
   static const String usage = '''
 Usage:
-  env_builder build                     # Uses all .env* files in current directory
-  env_builder build --env-file=<file1>,<file2>,...  # Specify specific files
+  env_builder build                                   # every .env and .env.<flavor> here
+  env_builder build --env-file=<file1>,<file2>,...    # only these files
 
 Examples:
-  env_builder build                     # Auto-detects .env.ci, .env.custom, .env.app, etc.
+  env_builder build                     # e.g. .env.development, .env.staging, .env.ci
   env_builder build --env-file=.env.staging
   env_builder build --env-file=.env.dev,.env.prod
 
-Crypto operations:
-  env_builder encrypt --password=<secret> --env-file=<file>
-  env_builder decrypt --password=<secret> --env-file=<file>
+Crypto operations (the key is asked for when --password is omitted):
+  env_builder encrypt [--password=<secret>] [input] [output]
+  env_builder decrypt [--password=<secret>] [input] [output]
 ''';
 
-  static const String help = 'Available Commands: encrypt | decrypt';
+  static const String help =
+      'Available Commands: build | encrypt | decrypt | assets | apk | aab | version';
 
   // Success messages
   static const String successMessage =
       '\nDone! Your env package is ready to use.';
   static const String successImport = 'Import it in your app like:';
-  static const String successPackage = "import 'package:env/env.dart';\n";
+  static String get successPackage =>
+      "import 'package:$packageName/$packageName.dart';\n";
 
   // Error messages
   static const String errorInvalidArguments = 'Error: {message}';
@@ -101,6 +107,9 @@ Crypto operations:
 
   // Crypto operations
   static const String enterSecretKey = 'Enter the secret key: ';
+  static const String enterSecretKeyAgain = 'Enter it again: ';
+  static const String encryptionNotDone =
+      'Nothing was encrypted; the plain .env files are still in the env package.';
   static const String encryptingFiles = 'Encrypting .env files...';
   static const String skippingEncryption = 'Skipping encryption of .env files.';
   static const String rememberNoPlainEnv =
@@ -113,7 +122,7 @@ Crypto operations:
       'Do you want to encrypt your .env files in your env package? (y/n): ';
 
   // CLI version
-  static const String cliVersion = '1.3.1';
+  static const String cliVersion = '2.0.0';
   // Dart SDK version from prerequisites
   static const String dartSdkVersion = '3.8.1+';
 }

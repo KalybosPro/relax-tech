@@ -104,11 +104,13 @@ ${keepExample ? '!.env.example' : ''}
 
       testFile.writeAsStringSync(CodeGenerator.generateTestFileContent());
       CliLogger.success(
-        'env_test.dart file created/updated at ${testFile.path}',
+        '${p.basename(testFile.path)} created/updated at ${testFile.path}',
       );
-    } catch (e) {
-      CliLogger.error('Error writing env_test.dart file: $e');
-      exit(1);
+    } on FileSystemException catch (e) {
+      throw FileSystemException(
+        'Error writing ${p.basename(testFile.path)}: ${e.message}',
+        testFile.path,
+      );
     }
   }
 }

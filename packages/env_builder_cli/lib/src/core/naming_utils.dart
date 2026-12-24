@@ -63,46 +63,52 @@ class NamingUtils {
     return 'The value for $readable.';
   }
 
-  /// Determines the environment type based on the filename.
+  /// Members of the generated `Env` enum that a key must not shadow.
+  static const Set<String> _enumMembers = {
+    'name',
+    'index',
+    'values',
+    'hashCode',
+    'runtimeType',
+    'noSuchMethod',
+    'toString',
+  };
+
+  /// The generated field and enum value for an environment [key].
   ///
-  /// Supports environments defined in [EnvConfig.environmentMappings].
-  /// Defaults to 'production' if no match is found.
-  static String _extractEnvironmentType(String fileName) {
-    final lower = fileName.toLowerCase();
-    for (final envType in EnvConfig.environmentMappings.keys) {
-      if (lower.contains(envType)) {
-        return envType;
-      }
+  /// Same as [toCamelCase], except that a name Dart reserves, or one the
+  /// generated `Env` enum already uses, gets a `Value` suffix: `CLASS`
+  /// becomes `classValue` and `NAME` becomes `nameValue`.
+  static String toFieldName(String key) {
+    final camel = toCamelCase(key);
+    if (NamesInGeneratedCode.reservedWords.contains(camel) ||
+        _enumMembers.contains(camel)) {
+      return '${camel}Value';
     }
-    return 'production'; // default
+    return camel;
   }
 
   /// Gets the environment suffix for a given filename.
   ///
-  /// Example: ".env.production" -> "prod"
-  static String getEnvironmentSuffix(String fileName) {
-    final envType = _extractEnvironmentType(fileName);
-    return EnvConfig.environmentMappings[envType] ?? 'prod';
-  }
+  /// Example: ".env.production" -> "prod", ".env.ci" -> "ci"
+  static String getEnvironmentSuffix(String fileName) =>
+      EnvFlavor.fromFileName(fileName).suffix;
 
   /// Gets the environment class name for a given filename.
   ///
-  /// Example: ".env.development" -> "EnvDev"
-  static String getEnvironmentClassName(String fileName) {
-    final envType = _extractEnvironmentType(fileName);
-    return EnvConfig.classNameMappings[envType] ?? 'EnvProd';
-  }
+  /// Example: ".env.development" -> "EnvDev", ".env.ci" -> "EnvCi"
+  static String getEnvironmentClassName(String fileName) =>
+      EnvFlavor.fromFileName(fileName).className;
 
   /// Gets the Dart file name for a given environment filename.
   ///
   /// Example: ".env.staging" -> "env.stg.dart"
-  static String getEnvironmentDartFileName(String fileName) {
-    final envType = _extractEnvironmentType(fileName);
-    return EnvConfig.fileNameMappings[envType] ?? 'env.prod.dart';
-  }
+  static String getEnvironmentDartFileName(String fileName) =>
+      EnvFlavor.fromFileName(fileName).dartFileName;
 
   /// Gets the flavor name from a filename.
   ///
-  /// This is an alias for [_extractEnvironmentType].
-  static String getFlavor(String fileName) => _extractEnvironmentType(fileName);
+  /// Example: ".env.dev" -> "development", ".env.ci" -> "ci"
+  static String getFlavor(String fileName) =>
+      EnvFlavor.fromFileName(fileName).name;
 }

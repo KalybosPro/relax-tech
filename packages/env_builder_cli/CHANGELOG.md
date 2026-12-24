@@ -1,3 +1,31 @@
+## 2.0.0
+
+Version majeure : le code généré change pour les fichiers aux noms personnalisés, et `encrypt` écrit un nouveau format. La commande `assets` n'est pas modifiée.
+
+### ⚠️ Changements cassants
+- **Saveurs personnalisées** : un fichier dont le nom ne contient ni `development`, ni `production`, ni `staging` n'est plus rangé d'office en `production`. `.env.ci` donne désormais `Flavor.ci`, `AppFlavor.ci()`, `EnvCi` et `env.ci.dart` ; `.env.qa-eu` donne `qaEu` / `EnvQaEu` / `env.qa_eu.dart`. Jusqu'ici, deux fichiers personnalisés (`.env.ci` et `.env.app`, ceux que la documentation citait) produisaient tous les deux `env.prod.dart`, et le second écrasait le premier sans prévenir.
+- **Alias reconnus** : `.env.dev`, `.env.prod`, `.env.stg` et `.env.stage` sont maintenant reconnus comme `development`, `production` et `staging`. Avant, `.env.dev` et `.env.prod` tombaient tous deux en `production` et s'écrasaient, alors que la documentation montrait justement `--env-file=.env.dev,.env.prod`. Les mots sont comparés en entier : `.env.preproduction` n'est plus pris pour `production`.
+- **Format de chiffrement v2** : `encrypt` et le chiffrement proposé par `build` dérivent la clé avec PBKDF2-HMAC-SHA256 (600 000 itérations, sel aléatoire) et chiffrent en AES-256-GCM, qui authentifie le contenu : une mauvaise clé ou un fichier modifié est signalé au lieu de produire n'importe quoi. Les fichiers écrits par la 1.x (un seul SHA-256, AES-CTR non authentifié) se déchiffrent toujours ; la 1.x ne lit pas les fichiers v2.
+- **`EnvBuilder.updatePubspecYaml`** renvoie `Future<void>` au lieu de `void`, pour pouvoir être attendu. Ne concerne que le code qui implémente cette interface.
+
+### 🐛 Corrections
+- **Clés de toutes les saveurs** : `enum Env` et `app_flavor.dart` ne lisaient que le premier fichier ; une clé absente d'une autre saveur rendait le paquet impossible à compiler. `Env` réunit maintenant les clés de tous les fichiers ; lire une clé dans une saveur qui ne la définit pas lève une `UnsupportedError` qui nomme le fichier, et `build` le signale par un avertissement.
+- **Vérifications avant de toucher au projet** : deux fichiers de la même saveur (`.env` et `.env.production`) ou deux clés donnant le même nom Dart (`API_KEY` et `api-key`) arrêtent `build` avec un message qui dit quoi renommer.
+- **Plus de perte des `.env` chiffrés** : si le chiffrement échouait (mot de passe de moins de 8 caractères, par exemple), `build` supprimait quand même les copies en clair du paquet `env`. Elles ne sont maintenant supprimées qu'une fois toutes chiffrées, et le mot de passe est demandé deux fois.
+- **Codes de sortie** : `encrypt` et `decrypt` renvoyaient 0 même en cas d'échec ; ils renvoient maintenant 1.
+- **pubspec du paquet `env`** : sa mise à jour n'était pas attendue, écrasait tout le fichier (dépendances ajoutées à la main comprises) et lançait un `build_runner` concurrent avant `pub get`. Le fichier existant est maintenant complété (les autres dépendances et les contraintes déjà fixées sont gardées), et `build_runner` ne tourne qu'une fois, après `pub get`.
+- **`--output-dir`** : la dépendance ajoutée au pubspec racine pointe vers le bon dossier, et le message de fin affiche le bon `import`.
+- **Scan sans `--env-file`** : `.env.example`, `.env.sample`, `.env.template`, `.envrc` et les fichiers `*.encrypted` / `*.decrypted` ne sont plus pris comme saveurs.
+- **Lecture des `.env` alignée sur envied** : le CLI suit les règles qu'envied applique aux valeurs (`export`, `#` hors guillemets = commentaire, `\n` et `\"` entre guillemets doubles, `$AUTRE_CLE`, la première de deux clés identiques gagne). Avant, une ligne `KEY=a#b` donnait au CLI une valeur que l'app ne recevait pas, et une clé en double gardait la dernière valeur au lieu de la première.
+- **Noms Dart invalides** : une clé comme `CLASS`, `NAME` ou `VALUES` produisait du code qui ne compilait pas ; elle devient `classValue`, `nameValue`, `valuesValue`.
+- **Plus de `exit(1)` caché** : un pubspec racine introuvable ou un fichier de test impossible à écrire lèvent une erreur que `build` affiche, au lieu de quitter le processus.
+- **`version`** affichait 1.3.1 et une ancienne adresse GitHub.
+
+### ✨ Améliorations
+- `encrypt` et `decrypt` demandent le mot de passe sans l'afficher quand `--password` est omis, ce qui le garde hors de l'historique du shell.
+- Textes d'aide et d'usage remis à jour ; la classe interne `ArgumentParser`, qui n'était plus utilisée, est supprimée.
+- README et DOCUMENTATION : table des saveurs, règles de lecture, exemples de code généré conformes à ce que l'outil produit.
+
 ## 1.4.0
 
 ### 🔗 Compatibilité Flutter (correctif majeur)

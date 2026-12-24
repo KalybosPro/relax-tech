@@ -13,6 +13,7 @@ class EnvConfig {
   static const String defaultFlutterVersion = '>=1.17.0';
 
   /// Environment mappings
+  @Deprecated('Use EnvFlavor.fromFileName, which also names custom flavors')
   static const Map<String, String> environmentMappings = {
     'development': 'dev',
     'production': 'prod',
@@ -20,6 +21,7 @@ class EnvConfig {
   };
 
   /// Class name mappings
+  @Deprecated('Use EnvFlavor.fromFileName, which also names custom flavors')
   static const Map<String, String> classNameMappings = {
     'development': 'EnvDev',
     'production': 'EnvProd',
@@ -27,6 +29,7 @@ class EnvConfig {
   };
 
   /// file name mappings
+  @Deprecated('Use EnvFlavor.fromFileName, which also names custom flavors')
   static const Map<String, String> fileNameMappings = {
     'development': 'env.dev.dart',
     'production': 'env.prod.dart',

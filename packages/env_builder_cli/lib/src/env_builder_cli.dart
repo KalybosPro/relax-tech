@@ -47,8 +47,8 @@ class EnvBuilderCli implements EnvBuilder {
       NamingUtils.getEnvironmentDartFileName(envFileName);
 
   @override
-  void updatePubspecYaml(File pubspecFile, String path) async =>
-      await YamlManager.updatePubspecYaml(pubspecFile, path);
+  Future<void> updatePubspecYaml(File pubspecFile, String path) =>
+      YamlManager.updatePubspecYaml(pubspecFile, path);
 
   @override
   void updateRootPubspecWithEnvPackage(String rootPubspecPath) =>
@@ -95,13 +95,11 @@ class EnvBuilderCli implements EnvBuilder {
   @override
   void printUsage() {
     print('''
-Usage:
-  env_builder --env-file=.env.development,.env.production,.env.staging
-
+${TextTemplates.usage}
 Description:
-  Automates creation or update of the env Flutter package inside packages/env 
-  by copying specified .env files, generating Dart code with Envied, 
-  updating dependencies, and running flutter pub get automatically.
+  Creates or updates the env Flutter package inside packages/env: copies the
+  .env files, generates Dart code with Envied, updates dependencies and runs
+  flutter pub get and build_runner.
 ''');
   }
 }

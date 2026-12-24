@@ -10,11 +10,17 @@ import 'package:test/test.dart';
 void main() {
   late Directory tempDir;
 
+  late int defaultIterations;
+
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('env_crypto_test_');
+    // PBKDF2 at the shipped 600 000 rounds takes seconds per file.
+    defaultIterations = EnvCrypto.iterations;
+    EnvCrypto.iterations = 1000;
   });
 
   tearDown(() {
+    EnvCrypto.iterations = defaultIterations;
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
     }
@@ -85,11 +91,14 @@ void main() {
 
         // Act & Assert
         expect(
-          () =>
-              EnvCrypto.encryptFile(nonExistentFile, outputFile.path, password),
-          returnsNormally,
-          reason: 'Should handle non-existent file without throwing',
+          await EnvCrypto.encryptFile(
+            nonExistentFile,
+            outputFile.path,
+            password,
+          ),
+          isFalse,
         );
+        expect(outputFile.existsSync(), isFalse);
       });
 
       test('should warn on empty file', () async {
@@ -99,13 +108,25 @@ void main() {
         final outputFile = File(p.join(tempDir.path, '.env.encrypted'));
         const password = 'testPassword123';
 
-        // Act & Assert
-        expect(
-          () =>
-              EnvCrypto.encryptFile(emptyFile.path, outputFile.path, password),
-          returnsNormally,
-          reason: 'Should handle empty file gracefully',
+        // Act
+        final ok = await EnvCrypto.encryptFile(
+          emptyFile.path,
+          outputFile.path,
+          password,
         );
+
+        // Assert: an empty file is encrypted (and decrypts back to nothing)
+        expect(ok, isTrue);
+        final decrypted = File(p.join(tempDir.path, '.env.empty.decrypted'));
+        expect(
+          await EnvCrypto.decryptFile(
+            outputFile.path,
+            decrypted.path,
+            password,
+          ),
+          isTrue,
+        );
+        expect(decrypted.readAsStringSync(), isEmpty);
       });
 
       test('should reject passwords shorter than minimum length', () async {
@@ -188,19 +209,15 @@ void main() {
         );
 
         // Act - Try to decrypt with wrong password
-        await EnvCrypto.decryptFile(
+        final ok = await EnvCrypto.decryptFile(
           encryptedFile.path,
           wrongDecryptedFile.path,
           wrongPassword,
         );
 
-        // Assert - Decryption should fail gracefully with wrong password
-        // The file may or may not be created depending on error handling
-        expect(
-          true,
-          true,
-          reason: 'Should handle wrong password without throwing exception',
-        );
+        // Assert - the authentication tag rejects the wrong key
+        expect(ok, isFalse);
+        expect(wrongDecryptedFile.existsSync(), isFalse);
       });
 
       test('should reject short passwords during decryption', () async {
@@ -243,11 +260,14 @@ void main() {
 
         // Act & Assert
         expect(
-          () =>
-              EnvCrypto.decryptFile(nonExistentFile, outputFile.path, password),
-          returnsNormally,
-          reason: 'Should handle non-existent file without throwing',
+          await EnvCrypto.decryptFile(
+            nonExistentFile,
+            outputFile.path,
+            password,
+          ),
+          isFalse,
         );
+        expect(outputFile.existsSync(), isFalse);
       });
 
       test('should handle invalid JSON format gracefully', () async {
@@ -257,16 +277,16 @@ void main() {
         final outputFile = File(p.join(tempDir.path, '.env.decrypted'));
         const password = 'testPassword123';
 
-        // Act & Assert
-        expect(
-          () => EnvCrypto.decryptFile(
-            invalidFile.path,
-            outputFile.path,
-            password,
-          ),
-          returnsNormally,
-          reason: 'Should handle invalid JSON format gracefully',
+        // Act
+        final ok = await EnvCrypto.decryptFile(
+          invalidFile.path,
+          outputFile.path,
+          password,
         );
+
+        // Assert
+        expect(ok, isFalse, reason: 'Should report invalid JSON as a failure');
+        expect(outputFile.existsSync(), isFalse);
       });
     });
 

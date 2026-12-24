@@ -9,7 +9,7 @@ A powerful Dart CLI tool that automates the creation and maintenance of environm
 ## Features
 
 - 🚀 **Automated Environment Package Generation**: Automatically creates Flutter packages from `.env` files
-- 🔐 **Built-in Encryption**: AES encryption support for sensitive environment variables
+- 🔐 **Built-in Encryption**: password-based encryption of `.env` files (PBKDF2-HMAC-SHA256 + AES-256-GCM)
 - 📝 **Type-Safe Access**: Generates Dart classes using [Envied](https://pub.dev/packages/envied) for compile-time safety
 - 🏗️ **Flutter Integration**: Seamlessly integrates with Flutter projects and handles pubspec dependencies
 - 🔄 **Multi-Environment Support**: Handle development, staging, production, and custom environments
@@ -35,12 +35,16 @@ Add to your `pubspec.yaml`:
 
 ```yaml
 dev_dependencies:
-  env_builder_cli: ^1.4.0
+  env_builder_cli: ^2.0.0
 ```
 
 > **Note:** versions `1.2.0` → `1.3.1` cannot be installed this way — they required
 > `analyzer ^12` (and therefore `meta ^1.18`), which conflicts with the `meta` the
 > Flutter SDK pins. Use `1.4.0` or later, or install globally.
+>
+> **Upgrading from 1.x?** See the 2.0.0 entry of the
+> [changelog](CHANGELOG.md): custom file names now get their own flavor, and
+> `encrypt` writes a new file format (1.x files still decrypt).
 
 ## Usage
 
@@ -57,11 +61,49 @@ env_builder build --env-file=.env.development,.env.production,.env.staging
 ```
 
 This will:
-1. Create a `packages/env` directory
-2. Copy your `.env` files to the env package
-3. Generate Dart classes for type-safe access
-4. Update dependencies in `pubspec.yaml` files
-5. Run `flutter pub get` automatically
+1. Check the files: two files of the same flavor, or two keys that give the
+   same Dart name, stop the build before anything is written
+2. Create a `packages/env` directory
+3. Copy your `.env` files to the env package
+4. Generate Dart classes for type-safe access
+5. Update dependencies in `pubspec.yaml` files
+6. Run `flutter pub get` and `build_runner` automatically
+
+Without `--env-file`, the files picked are `.env` and every `.env.<name>`;
+`.envrc`, `.env.example`, `.env.sample`, `.env.template` and the
+`*.encrypted` / `*.decrypted` files written by `encrypt` and `decrypt` are
+left out.
+
+### Flavors
+
+Each file becomes one flavor, named after the words of its file name:
+
+| File | Flavor (`AppFlavor.…()`) | Generated class | Generated file |
+|------|--------------------------|-----------------|----------------|
+| `.env.development`, `.env.dev` | `development` | `EnvDev` | `env.dev.dart` |
+| `.env.production`, `.env.prod` | `production` | `EnvProd` | `env.prod.dart` |
+| `.env.staging`, `.env.stg`, `.env.stage` | `staging` | `EnvStg` | `env.stg.dart` |
+| `.env` | `production` | `EnvProd` | `env.prod.dart` |
+| `.env.ci` | `ci` | `EnvCi` | `env.ci.dart` |
+| `.env.qa-eu` | `qaEu` | `EnvQaEu` | `env.qa_eu.dart` |
+
+Known words match whole words only: `.env.preproduction` is its own
+`preproduction` flavor. `.env` and `.env.production` are the same flavor, so
+pass only one of them.
+
+`Env` has one value per key found in **any** file. When a flavor's file lacks
+a key, the build warns, and reading that key in that flavor throws an
+`UnsupportedError` naming the file.
+
+Keys become camelCase Dart names (`API_KEY` → `apiKey`); a name Dart reserves
+or `Env` already uses gets a `Value` suffix (`CLASS` → `classValue`,
+`NAME` → `nameValue`).
+
+Files are read with the same rules as envied, which reads the values the app
+gets: `export KEY=value` is allowed, an unquoted `#` starts a comment, quotes
+are removed, `\n` and `\"` are unescaped inside double quotes, `$OTHER_KEY`
+is replaced by an earlier value, the first of two identical keys wins, and a
+value cannot span several lines.
 
 ### Commands
 
@@ -94,16 +136,30 @@ env_builder build --verbose --env-file=.env
 Encrypt sensitive environment files:
 
 ```bash
-env_builder encrypt --password=yourSecretKey .env
+env_builder encrypt .env                       # asks for the key twice, writes .env.encrypted
+env_builder encrypt .env.production prod.enc   # custom output
+env_builder encrypt --password=yourSecretKey .env  # non-interactive (CI)
 ```
+
+Leave `--password` out where you can: the key is then asked for without being
+shown and stays out of your shell history. Keys need at least 8 characters.
+
+The key is derived with PBKDF2-HMAC-SHA256 (600 000 rounds, random salt) and
+the file is encrypted with AES-256-GCM, so a wrong key or a modified file is
+reported instead of producing garbage. Deriving the key takes a few seconds
+on purpose.
 
 #### Decrypt Command
 
 Decrypt previously encrypted environment files:
 
 ```bash
-env_builder decrypt --password=yourSecretKey .env.encrypted
+env_builder decrypt .env.encrypted             # asks for the key, writes .env.decrypted
+env_builder decrypt .env.production.encrypted .env.production
 ```
+
+Files encrypted by 1.x still decrypt. Both commands exit with `1` when they
+fail.
 
 #### APK Build Command
 
@@ -198,22 +254,30 @@ DEBUG=false
 The tool generates type-safe Dart classes:
 
 ```dart
-// env.development.dart
+// packages/env/lib/src/env.dev.dart
 import 'package:envied/envied.dart';
 
-part 'env.development.g.dart';
+part 'env.dev.g.dart';
 
-@Envied(path: '.env.development')
-abstract class EnvDevelopment {
-  @EnviedField(varName: 'BASE_URL')
-  static const String baseUrl = _EnvDevelopment.baseUrl;
+@Envied(path: '.env.development', obfuscate: true)
+abstract class EnvDev {
+  /// The value for Base Url.
+  @EnviedField(varName: 'BASE_URL', obfuscate: true)
+  static final String baseUrl = _EnvDev.baseUrl;
 
+  /// The value for Api Key.
   @EnviedField(varName: 'API_KEY', obfuscate: true)
-  static final String apiKey = _EnvDevelopment.apiKey;
-
-  @EnviedField(varName: 'DEBUG')
-  static const bool debug = _EnvDevelopment.debug;
+  static final String apiKey = _EnvDev.apiKey;
 }
+```
+
+Every value is an obfuscated `String`. `enums.dart` declares `Env` (one value
+per key) and `config/app_flavor.dart` declares `Flavor` and `AppFlavor`, which
+picks the right class for the flavor:
+
+```dart
+final flavor = AppFlavor.development();
+final baseUrl = flavor.getEnv(Env.baseUrl);
 ```
 
 ### Flutter Integration
@@ -286,6 +350,10 @@ final videoController = Assets.videos.intro(); // VideoPlayerController Function
 3. **Store secrets securely** in your CI/CD platform
 4. **Use different keys** for different environments
 5. **Rotate secrets** regularly
+6. **Obfuscated is not secret**: the values built into your app are obfuscated,
+   not encrypted; anyone holding the app binary can recover them. Keep real
+   secrets (private API keys, database passwords) on a server, not in `.env`
+   files the app is built with.
 
 ## Examples
 

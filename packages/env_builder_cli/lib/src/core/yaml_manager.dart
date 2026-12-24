@@ -8,65 +8,75 @@ import 'core.dart';
 /// Manages pubspec.yaml files for both the env package and root Flutter project,
 /// ensuring proper dependency management and configuration updates.
 class YamlManager {
-  /// Updates pubspec.yaml with required dependencies
+  /// What the env package needs in `dependencies`.
+  static const Map<String, Object> _dependencies = {'envied': '^1.3.8'};
+
+  /// What the env package needs in `dev_dependencies`.
+  static const Map<String, Object> _devDependencies = {
+    'build_runner': '^2.15.1',
+    'envied_generator': '^1.3.8',
+    'flutter_test': {'sdk': 'flutter'},
+    'flutter_lints': '^6.0.0',
+  };
+
+  /// Creates the env package's pubspec.yaml, or adds what the package needs
+  /// to an existing one.
+  ///
+  /// An existing pubspec keeps its name, its other dependencies and any
+  /// constraint the user already set for envied or its tools. [path] is
+  /// the package directory; nothing is run there (`build` runs
+  /// `pub get` and `build_runner` itself, in that order).
   static Future<void> updatePubspecYaml(File pubspecFile, String path) async {
     if (pubspecFile.existsSync()) {
-      await _updateExistingPubspec(pubspecFile, path);
+      _updateExistingPubspec(pubspecFile);
     } else {
-      await _createNewPubspec(pubspecFile, path);
+      _createNewPubspec(pubspecFile);
     }
   }
 
-  static Future<void> _updateExistingPubspec(
-    File pubspecFile,
-    String path,
-  ) async {
+  static void _updateExistingPubspec(File pubspecFile) {
     final content = pubspecFile.readAsStringSync();
-    final doc = loadYaml(content);
     final editor = YamlEditor(content);
 
     try {
-      // Update description and version
-      _updateYamlField(
-        editor,
-        doc,
-        'description',
-        EnvConfig.defaultDescription,
-      );
-      _updateYamlField(editor, doc, 'version', EnvConfig.defaultVersion);
-
-      pubspecFile.writeAsStringSync(editor.toString());
-      CliLogger.success(TextTemplates.pubspecUpdated);
-    } catch (e) {
-      CliLogger.error(
+      editor
+        ..update(['description'], EnvConfig.defaultDescription)
+        ..update(['version'], EnvConfig.defaultVersion)
+        ..update(['publish_to'], 'none');
+      _addMissing(editor, 'dependencies', _dependencies);
+      _addMissing(editor, 'dev_dependencies', _devDependencies);
+    } on Exception catch (e) {
+      throw FileSystemException(
         TextTemplates.pubspecUpdateFailed.replaceAll('{error}', e.toString()),
+        pubspecFile.path,
       );
     }
 
-    await _addDependencies(pubspecFile, path);
+    pubspecFile.writeAsStringSync(editor.toString());
+    CliLogger.success(TextTemplates.pubspecUpdated);
   }
 
-  static Future<void> _createNewPubspec(File pubspecFile, String path) async {
-    await _addDependencies(pubspecFile, path);
-    CliLogger.success(TextTemplates.pubspecCreated);
-  }
-
-  static void _updateYamlField(
+  /// Adds each entry of [wanted] that the [section] map lacks.
+  static void _addMissing(
     YamlEditor editor,
-    dynamic doc,
-    String field,
-    String value,
+    String section,
+    Map<String, Object> wanted,
   ) {
-    if (doc is YamlMap && !doc.containsKey(field)) {
-      editor.update([field], value);
-    } else {
-      editor.update([field], value);
+    final root = loadYaml(editor.toString());
+    final existing = root is YamlMap ? root[section] : null;
+    if (existing is! YamlMap) {
+      editor.update([section], wanted);
+      return;
+    }
+    for (final MapEntry(:key, :value) in wanted.entries) {
+      if (!existing.containsKey(key)) {
+        editor.update([section, key], value);
+      }
     }
   }
 
-  static Future<void> _addDependencies(File pubspecFile, String path) async {
-    final content =
-        '''
+  static void _createNewPubspec(File pubspecFile) {
+    pubspecFile.writeAsStringSync('''
 name: ${TextTemplates.packageName}
 description: ${EnvConfig.defaultDescription}
 version: ${EnvConfig.defaultVersion}
@@ -84,54 +94,43 @@ dev_dependencies:
   envied_generator: ^1.3.8
   flutter_test:
     sdk: flutter
-
-
   flutter_lints: ^6.0.0
-
 
 flutter:
   uses-material-design: true
-''';
-    pubspecFile.writeAsStringSync(content);
-
-    await ProcessRunner.runDartCommand(['run', 'build_runner', 'build'], path);
+''');
+    CliLogger.success(TextTemplates.pubspecCreated);
   }
 
   /// Updates root pubspec.yaml with env package dependency
+  ///
+  /// The dependency points at [TextTemplates.packagePath]. Throws a
+  /// [FileSystemException] when there is no pubspec at [rootPubspecPath].
   static void updateRootPubspecWithEnvPackage(String rootPubspecPath) {
     final file = File(rootPubspecPath);
     if (!file.existsSync()) {
-      CliLogger.error(
+      throw FileSystemException(
         TextTemplates.pubspecRootNotFound.replaceAll('{path}', rootPubspecPath),
+        rootPubspecPath,
       );
-      exit(1);
     }
 
     final originalYaml = file.readAsStringSync();
     final doc = loadYaml(originalYaml);
     final editor = YamlEditor(originalYaml);
+    final dependency = {'path': TextTemplates.packagePath};
 
-    final dependencies = (doc as Map?)?['dependencies'] as Map?;
+    final dependencies = doc is YamlMap ? doc['dependencies'] : null;
 
-    if (dependencies == null) {
-      editor.update(
-        ['dependencies'],
-        {
-          TextTemplates.packageName: {
-            'path': 'packages/${TextTemplates.packageName}',
-          },
-        },
-      );
+    if (dependencies is! YamlMap) {
+      editor.update(['dependencies'], {TextTemplates.packageName: dependency});
       file.writeAsStringSync(editor.toString());
       CliLogger.success(TextTemplates.pubspecDependencyAdded);
       return;
     }
 
     if (!dependencies.containsKey(TextTemplates.packageName)) {
-      editor.update(
-        ['dependencies', TextTemplates.packageName],
-        {'path': 'packages/${TextTemplates.packageName}'},
-      );
+      editor.update(['dependencies', TextTemplates.packageName], dependency);
       file.writeAsStringSync(editor.toString());
       CliLogger.success(TextTemplates.pubspecDependencyUpdated);
     } else {

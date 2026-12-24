@@ -34,7 +34,7 @@ class VersionCommand extends Command<int> {
       print('for type-safe access to environment variables.');
       print('');
       print(
-        '${CliColors.bold('Homepage:')} ${CliColors.blue('https://github.com/KalybosPro/env_builder_cli')}',
+        '${CliColors.bold('Homepage:')} ${CliColors.blue('https://github.com/KalybosPro/relax-tech/tree/main/packages/env_builder_cli')}',
       );
 
       return 0;

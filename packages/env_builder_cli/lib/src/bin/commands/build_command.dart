@@ -100,6 +100,14 @@ class BuildCommand extends Command<int> {
         );
       }
 
+      // Refuse files that cannot make one package before touching anything
+      CodeGenerator.checkEnvFiles(envFilePaths);
+      for (final missing in CodeGenerator.missingKeys(envFilePaths)) {
+        CliLogger.warning(
+          '$missing: reading it in that flavor throws an UnsupportedError.',
+        );
+      }
+
       final outputDirArg = argResults!['output-dir'] as String;
 
       final envBuilder = env_builder_cli.EnvBuilderCli();
@@ -116,6 +124,7 @@ class BuildCommand extends Command<int> {
       );
 
       TextTemplates.packageName = p.basename(envPackageDir.path);
+      TextTemplates.packagePath = p.posix.join('packages', outputDirArg);
 
       // Copy environment files
       CliLogger.step('Copying environment files...');
@@ -134,7 +143,7 @@ class BuildCommand extends Command<int> {
       // Generate Dart files
       CliLogger.step('Generating Dart files...');
       await dartFileGenerator.generateEnvDartFiles(envFilePaths, srcDir);
-      dartFileGenerator.generateEnumsFile(envFilePaths.first, srcDir);
+      dartFileGenerator.generateEnumsFile(envFilePaths, srcDir);
       dartFileGenerator.generateLibraryExportFile(envFilePaths, envPackageDir);
       dartFileGenerator.generateAppFlavorFile(envFilePaths, srcDir);
 
@@ -174,8 +183,10 @@ class BuildCommand extends Command<int> {
     }
   }
 
-  void _handleError(dynamic error) {
-    if (error is ArgumentError) {
+  void _handleError(Object error) {
+    if (error is EnvBuildException) {
+      CliLogger.error(error.message);
+    } else if (error is ArgumentError) {
       CliLogger.error(error.message);
       CliLogger.info(
         'Use --env-file=<file1>,<file2>,... to specify environment files',
@@ -239,46 +250,57 @@ class BuildCommand extends Command<int> {
     }
   }
 
+  /// Offers to encrypt the `.env` copies inside the env package, and
+  /// removes those copies only once every one of them is encrypted.
   Future<void> _wantToEncryptEnvFile(int envFilesLength) async {
-    if (envFilesLength > 0) {
-      print(TextTemplates.wantToEncryptPrompt);
-      try {
-        final response = stdin.readLineSync();
-        final re = response != null && response.toLowerCase() == 'y';
-
-        if (re) {
-          final password = EnvCrypto.askPassword(TextTemplates.enterSecretKey);
-          print(TextTemplates.encryptingFiles);
-          for (final file in FileCopier.envFiles) {
-            final output = '$file.encrypted';
-            await EnvCrypto.encryptFile(file, output, password);
-          }
-          for (final path in FileCopier.envFiles) {
-            File(path).deleteSync();
-          }
-          print(TextTemplates.removeFiles);
-        } else {
-          print(TextTemplates.skippingEncryption);
-          print(TextTemplates.rememberNoPlainEnv);
-        }
-      } catch (e) {
-        print(
-          TextTemplates.errorInputRead.replaceAll('{message}', e.toString()),
-        );
-      }
+    if (envFilesLength == 0) {
+      return;
     }
+    print(TextTemplates.wantToEncryptPrompt);
+    final response = stdin.readLineSync();
+    if (response == null || response.trim().toLowerCase() != 'y') {
+      print(TextTemplates.skippingEncryption);
+      print(TextTemplates.rememberNoPlainEnv);
+      return;
+    }
+
+    final password = EnvCrypto.askPassword(TextTemplates.enterSecretKey);
+    if (!EnvCrypto.isValidPassword(password)) {
+      CliLogger.warning(TextTemplates.encryptionNotDone);
+      return;
+    }
+    if (EnvCrypto.askPassword(TextTemplates.enterSecretKeyAgain) != password) {
+      CliLogger.error('The two keys differ.');
+      CliLogger.warning(TextTemplates.encryptionNotDone);
+      return;
+    }
+
+    print(TextTemplates.encryptingFiles);
+    final encrypted = await EnvCrypto.encryptFiles({
+      for (final file in FileCopier.envFiles) file: '$file.encrypted',
+    }, password);
+    if (!encrypted) {
+      CliLogger.warning(TextTemplates.encryptionNotDone);
+      return;
+    }
+    for (final path in FileCopier.envFiles) {
+      File(path).deleteSync();
+    }
+    print(TextTemplates.removeFiles);
   }
 
-  /// Finds all .env* files in the given directory
+  /// Finds the `.env` files of [directory] that hold a flavor: `.env` and
+  /// `.env.<name>`, but not examples, templates or encrypted copies.
   List<String> _findEnvFilesInDirectory(Directory directory) {
     final envFiles = <String>[];
-    final entities = directory.listSync(recursive: false);
 
-    for (final entity in entities) {
+    for (final entity in directory.listSync(recursive: false)) {
       if (entity is File) {
         final fileName = p.basename(entity.path);
-        if (fileName.startsWith('.env')) {
+        if (isFlavorEnvFile(fileName)) {
           envFiles.add(entity.path);
+        } else if (fileName.startsWith('.env')) {
+          CliLogger.debug('Ignoring $fileName');
         }
       }
     }
@@ -286,5 +308,23 @@ class BuildCommand extends Command<int> {
     // Sort the files to have consistent ordering
     envFiles.sort();
     return envFiles;
+  }
+
+  /// Whether the scan without `--env-file` picks [fileName].
+  ///
+  /// `.env` and `.env.<name>` are picked; `.envrc`, `.env.example`,
+  /// `.env.sample`, `.env.template` and `.env.*.encrypted` /
+  /// `.env.*.decrypted` (written by the `encrypt` and `decrypt` commands)
+  /// are not.
+  static bool isFlavorEnvFile(String fileName) {
+    if (fileName == '.env') {
+      return true;
+    }
+    if (!fileName.startsWith('.env.')) {
+      return false;
+    }
+    final words = fileName.toLowerCase().split('.');
+    const ignored = {'example', 'sample', 'template', 'encrypted', 'decrypted'};
+    return !words.any(ignored.contains);
   }
 }

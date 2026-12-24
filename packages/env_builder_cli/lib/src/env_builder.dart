@@ -27,10 +27,13 @@ abstract class EnvBuilder {
   /// Here's a Dart function to convert a string like API_KEY (SCREAMING_SNAKE_CASE) into apiKey (camelCase
   String toCamelCase(String input);
 
-  /// Creates or updates the 'packages/env/pubspec.yaml' with envied dependencies and plugin platforms.
-  void updatePubspecYaml(File pubspecFile, String path);
+  /// Creates or updates the env package's pubspec.yaml with the envied
+  /// dependencies; completes once the file is written.
+  Future<void> updatePubspecYaml(File pubspecFile, String path);
 
   /// Updates the root Flutter project's pubspec.yaml to add env package as a path dependency without duplication.
+  ///
+  /// Throws a [FileSystemException] when the file does not exist.
   void updateRootPubspecWithEnvPackage(String rootPubspecPath);
 
   /// Display env_builder_cli usage

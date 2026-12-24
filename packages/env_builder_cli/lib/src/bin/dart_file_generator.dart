@@ -59,12 +59,13 @@ class DartFileGenerator {
     }
   }
 
-  /// Generates the enums.dart file
-  void generateEnumsFile(String firstEnvFilePath, Directory srcDir) {
+  /// Generates the enums.dart file, with one value for every key of
+  /// [envFilePaths]
+  void generateEnumsFile(List<String> envFilePaths, Directory srcDir) {
     final enumsFilePath = p.join(srcDir.path, 'enums.dart');
     final enumsFile = File(enumsFilePath);
-    final enumContent = envBuilder.generateEnumClassContent(
-      File(firstEnvFilePath),
+    final enumContent = CodeGenerator.generateEnumClassContentFromFiles(
+      envFilePaths,
     );
 
     try {
